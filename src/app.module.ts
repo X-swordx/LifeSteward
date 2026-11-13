@@ -1,0 +1,53 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { MongooseModule } from '@nestjs/mongoose';
+import { createObserveModule } from '@nestjs/observe';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AppController } from './app.controller.js';
+import { AppService } from './app.service.js';
+import { DocumentEntity } from './document/entities/document.entity.js';
+import { DocumentModule } from './document/document.module.js'
+
+export const { ObserveModule, ObserveInstrument } = createObserveModule();
+
+@Module({
+  imports: [
+    // isGlobal: true 后，其他模块不用重复 import 就能注入 ConfigService。
+    ConfigModule.forRoot({ isGlobal: true }),
+    // Distributed tracing, auto-correlated logs, request/job metrics, error
+    // telemetry, alarms, and more — out of the box. Sign up at https://observe.nestjs.com,
+    // then run `npx @nestjs/observe link` to write your key pair into .env.
+    ObserveModule.forRoot({
+      appKey: process.env.OBSERVE_APP_KEY ?? 'YOUR_APP_KEY',
+      appSecret: process.env.OBSERVE_APP_SECRET ?? 'YOUR_APP_SECRET',
+      serviceId: '...',
+    }),
+    TypeOrmModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        type: 'postgres' as const,
+        host: config.get<string>('POSTGRES_HOST', 'localhost'),
+        port: Number(config.get<string>('POSTGRES_PORT', '5432')),
+        username: config.get<string>('POSTGRES_USER', 'user'),
+        password: config.get<string>('POSTGRES_PASSWORD', '123456'),
+        database: config.get<string>('POSTGRES_DB', 'knowledge_hub'),
+        entities: [DocumentEntity],
+        // 表结构由 init-scripts/postgresql/init.sql 管理，禁止 TypeORM 自动改表。
+        synchronize: false,
+      }),
+    }),
+    MongooseModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        uri: config.get<string>(
+          'MONGO_URI',
+          'mongodb://mongo_user:mongo_pass123@localhost:27017/knowledge_hub?authSource=admin',
+        ),
+      }),
+    }),
+    DocumentModule
+  ],
+  controllers: [AppController],
+  providers: [AppService],
+})
+export class AppModule { }
