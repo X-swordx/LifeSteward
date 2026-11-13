@@ -4,7 +4,7 @@
 
 ## 阶段 A · 数据进得来
 
-- [~] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID
+- [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
 - [ ] v2 文件上传/解析 + RustFS
 - [ ] v3 RabbitMQ + 分块 + Embedding + ES 向量
 - [ ] v4 ES 文档全文索引
@@ -42,15 +42,13 @@
 
 ## 当前任务
 
-**v1** — 任务卡：`docs/v1-foundation.md`
+**v1 已完成** ✅ — `commit cd677ce` + `tag learn-v1`
 
-已完成：T1–T8（T5/T6 待你 review；T7 已收尾；T8 五接口 HTTP 验收 23/23 通过）。
+- T1–T8 全部完成，五接口 HTTP 验收 23/23 通过
+- build / lint / test 全绿（lint 仅 4 条 `no-misused-spread` 提示，属有意为之）
+- 未提交的临时文件：`README copy.md`、`t7-check.mjs`（脚手架副本与 T7 自测脚本，故意排除）
+- 尚未 push 到远端
 
-当前：v1 验收收尾。
-
-下一步：
-
-1. 按任务卡第 4 节再抽查一遍 PG / Mongo 数据。
-2. commit + `git tag learn-v1`。
+**下一步：v2 文件上传/解析 + RustFS** — 任务卡：`docs/v2-*.md`（待生成）
 
 卡住时把你已经尝试的命令、完整报错、相关文件路径发我。
