@@ -5,7 +5,7 @@
 ## 阶段 A · 数据进得来
 
 - [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
-- [x] v2 文件上传/解析 + RustFS（tag learn-v2）
+- [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
 - [ ] v3 RabbitMQ + 分块 + Embedding + ES 向量
 - [ ] v4 ES 文档全文索引
 - [ ] v5 LLM 抽取 + Neo4j 图谱
