@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -7,11 +8,15 @@ import {
   Patch,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { DocumentService } from './document.service.js';
 import { CreateDocumentDto } from './dto/create-document.dto.js';
 import { QueryDocumentDto } from './dto/query-document.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
+import { UploadParseDto } from './dto/upload-parse.dto.js';
 
 /**
  * 文档接口层：只负责接收参数并调用 Service，不写业务逻辑。
@@ -26,6 +31,26 @@ export class DocumentController {
   @Post()
   create(@Body() dto: CreateDocumentDto) {
     return this.documentService.create(dto);
+  }
+
+  /**
+   * 上传文件并解析成 Markdown，创建草稿。
+   * 表单字段名固定为 file；multer 默认存内存，file.buffer 可用。
+   */
+  @Post('upload/parse')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 50 * 1024 * 1024 } }),
+  )
+  uploadAndParse(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() meta: UploadParseDto,
+  ) {
+    if (!file) {
+      throw new BadRequestException(
+        '请上传文件（form-data 字段名: file）',
+      );
+    }
+    return this.documentService.uploadAndCreateDocument(file, meta);
   }
 
   @Get()

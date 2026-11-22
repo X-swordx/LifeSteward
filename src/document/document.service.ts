@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { Model } from 'mongoose';
@@ -13,9 +18,19 @@ import { canEditContent, DocumentStatus } from './document-status.js';
 import { DocumentEntity } from './entities/document.entity.js';
 import { QueryDocumentDto } from './dto/query-document.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
+import { UploadParseDto } from './dto/upload-parse.dto.js';
+import { FileParserService } from './parser/file-parser.service.js';
+import {
+  decodeUploadFilename,
+  getExtension,
+  titleFromFilename,
+} from './parser/utils/markdown.util.js';
+import { RustfsService } from '../storage/rustfs.service.js';
 
 @Injectable()
 export class DocumentService {
+  private readonly logger = new Logger(DocumentService.name);
+
   constructor(
     /** Postgres 实体管理器 */
     @InjectEntityManager()
@@ -23,6 +38,8 @@ export class DocumentService {
     /** Mongo 正文模型 */
     @InjectModel(DocumentContent.name)
     private readonly contentModel: Model<DocumentContentDocument>,
+    private readonly fileParserService: FileParserService,
+    private readonly rustfs: RustfsService,
   ) { }
 
   /**
@@ -78,6 +95,97 @@ export class DocumentService {
       throw error;
     }
   }
+
+  /**
+   * 上传文件 → 解析成 Markdown → 创建草稿。
+   *
+   * 顺序是「解析 → 上传原文件 → 写库」：
+   * - 先解析，不合格的文件不浪费对象存储；
+   * - 写库放最后，create 内部已经处理 Mongo/Postgres 双写补偿。
+   * 已知限制：create 失败会在 RustFS 留下孤儿对象，v2 接受这个残留。
+   */
+  async uploadAndCreateDocument(
+    file: Express.Multer.File,
+    meta: UploadParseDto = {},
+  ) {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('文件内容为空');
+    }
+
+    // multipart 文件名常被按 latin1 解码，先还原中文
+    const originalFilename = decodeUploadFilename(file.originalname);
+    const extension = getExtension(originalFilename);
+
+    // 先校验扩展名再解析，别浪费 CPU
+    if (!this.fileParserService.isSupported(extension)) {
+      throw new BadRequestException(
+        `不支持的文件格式：${extension ? `.${extension}` : '(无扩展名)'}，支持：${this.fileParserService.supportedList()}`,
+      );
+    }
+
+    this.logger.log(
+      `上传解析：${originalFilename}，大小 ${file.size} 字节，扩展名 ${extension}`,
+    );
+
+    let parsedContent: string;
+    try {
+      parsedContent = await this.fileParserService.parse({
+        originalname: originalFilename,
+        buffer: file.buffer,
+        size: file.size,
+      });
+    } catch (error) {
+      // parser 抛出的 400 原样向上抛
+      if (error instanceof BadRequestException) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`文件解析失败：${message}`);
+      throw new BadRequestException(`文件解析失败: ${message}`);
+    }
+
+    let fileUrl: string | null = null;
+    if (this.rustfs.isEnabled()) {
+      try {
+        fileUrl = await this.rustfs.uploadBytes(file.buffer, {
+          fileName: originalFilename,
+          contentType: file.mimetype || 'application/octet-stream',
+          prefix: 'documents',
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error(`原文件上传失败：${message}`);
+        throw new BadRequestException(`原文件上传失败: ${message}`);
+      }
+    } else {
+      this.logger.warn('对象存储未启用，跳过原文件上传');
+    }
+
+    const title = titleFromFilename(originalFilename);
+
+    const created = await this.create({
+      title,
+      content: parsedContent,
+      categoryId: meta.categoryId,
+      teamId: meta.teamId,
+      authorId: meta.authorId,
+      tags: meta.tags,
+      remark: meta.remark,
+      createBy: meta.createBy,
+      isPublic: meta.isPublic,
+      status: DocumentStatus.Draft,
+    });
+
+    return {
+      documentId: created.id,
+      title,
+      fileUrl,
+      fileSize: file.size,
+      fileExtension: extension,
+      contentLength: parsedContent.length,
+      contentPreview: parsedContent.slice(0, 200),
+      status: DocumentStatus.Draft,
+    };
+  }
+
   /**
     * 分页查询文档列表（只返回 Postgres 元数据，不含正文）
     * 支持按标题模糊、分类 / 团队 / 作者 / 状态筛选

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { DocumentController } from './document.controller.js';
 import { DocumentService } from './document.service.js';
+import { FileParserService } from './parser/file-parser.service.js';
 import {
   DocumentContent,
   DocumentContentSchema,
@@ -14,7 +15,7 @@ import {
     ]),
   ],
   controllers: [DocumentController],
-  providers: [DocumentService],
-  exports: [DocumentService],
+  providers: [DocumentService, FileParserService],
+  exports: [DocumentService, FileParserService],
 })
 export class DocumentModule { }

@@ -5,7 +5,7 @@
 ## 阶段 A · 数据进得来
 
 - [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
-- [ ] v2 文件上传/解析 + RustFS
+- [x] v2 文件上传/解析 + RustFS（tag learn-v2）
 - [ ] v3 RabbitMQ + 分块 + Embedding + ES 向量
 - [ ] v4 ES 文档全文索引
 - [ ] v5 LLM 抽取 + Neo4j 图谱
@@ -42,13 +42,22 @@
 
 ## 当前任务
 
-**v1 已完成** ✅ — `commit cd677ce` + `tag learn-v1`
+**v2 已完成** ✅ — 任务卡：[docs/v2-upload-parse.md](docs/v2-upload-parse.md)
 
-- T1–T8 全部完成，五接口 HTTP 验收 23/23 通过
-- build / lint / test 全绿（lint 仅 4 条 `no-misused-spread` 提示，属有意为之）
-- 未提交的临时文件：`README copy.md`、`t7-check.mjs`（脚手架副本与 T7 自测脚本，故意排除）
-- 尚未 push 到远端
+验收结果（2026-11-22）：
 
-**下一步：v2 文件上传/解析 + RustFS** — 任务卡：`docs/v2-*.md`（待生成）
+- 6 种格式 + 图片 PDF 全部 201；`title` / `fileExtension` / `status=0` /
+  `contentPreview ≤ 200` 正确，`wordCount > 0`
+- 错误场景全符合预期：`.zip` 400、无文件 400、空文件 400、51MB 413、
+  多传 `status=1` 400
+- 中文文件名：浏览器 UTF-8 与 curl GBK 路径下 `title` 均正确
+- RustFS 9 个 URL 匿名 GET 全部 200；PG / Mongo 的 `content_id` 与正文一一对应
+- v1 五接口回归通过；build / lint / test 通过（9 tests）
+- 验收文档已软删除，本次上传到 RustFS 的 12 个测试对象已清理
+
+下一版 **v3 RabbitMQ + 分块 + Embedding + ES 向量** 待开始（任务卡待写）。
+
+v1 回顾：`commit cd677ce` + `tag learn-v1`，五接口验收 23/23 通过，未 push 远端。
+未提交的临时文件：`README copy.md`、`t7-check.mjs`（故意排除）。
 
 卡住时把你已经尝试的命令、完整报错、相关文件路径发我。
