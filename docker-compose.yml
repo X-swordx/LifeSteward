@@ -82,6 +82,48 @@ services:
       mongodb:
         condition: service_healthy
 
+  # RabbitMQ — 文档发布后的异步管线（RAG 向量化 / 以后接图谱、通知）
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: knowledge_hub_rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # Management UI（guest / guest）
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Elasticsearch — RAG 向量索引 kh_chunk（dense_vector）
+  # v3 只做向量检索，不需要 IK 分词；v4 做全文索引时再换带 IK 的镜像。
+  es:
+    image: elasticsearch:8.17.0
+    container_name: knowledge_hub_elasticsearch
+    restart: unless-stopped
+    ports:
+      - "9200:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/es/data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health || exit 1" ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
   # RustFS（S3 兼容对象存储）— 原文件上传 / PDF 抽图
   # 文档：https://docs.rustfs.com/installation/docker/
   rustfs:

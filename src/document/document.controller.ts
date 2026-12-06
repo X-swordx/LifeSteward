@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   UploadedFile,
   UseInterceptors,
@@ -61,6 +62,15 @@ export class DocumentController {
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.documentService.findOne(id);
+  }
+
+  /**
+   * 发布是幂等动作：重复发布 = 重建索引，所以用 PUT 而不是 PATCH。
+   * 返回 200（Nest 默认），不是 201。
+   */
+  @Put(':id/publish')
+  publish(@Param('id') id: string) {
+    return this.documentService.publish(id);
   }
 
   @Patch(':id')

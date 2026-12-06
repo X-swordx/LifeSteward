@@ -26,6 +26,7 @@ import {
   titleFromFilename,
 } from './parser/utils/markdown.util.js';
 import { RustfsService } from '../storage/rustfs.service.js';
+import { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
 
 @Injectable()
 export class DocumentService {
@@ -40,6 +41,7 @@ export class DocumentService {
     private readonly contentModel: Model<DocumentContentDocument>,
     private readonly fileParserService: FileParserService,
     private readonly rustfs: RustfsService,
+    private readonly pipelinePublisher: DocumentPipelinePublisher,
   ) { }
 
   /**
@@ -334,6 +336,49 @@ export class DocumentService {
     const contentDoc = await this.contentModel.findOne({ _id: doc.contentId, deleted: false }).lean();
     return { ...saved, content: contentDoc?.content ?? '' };
 
+  }
+
+  /**
+   * 发布文档 → 触发异步 RAG 重建索引。
+   *
+   * v3 只允许草稿 / 已发布进入：已归档、待审核留给后续版本的状态机。
+   * 发布成功 ≠ 索引成功：MQ 投递失败只记录，不改变已发布状态；
+   * 之后重新发布即可重建索引。
+   */
+  async publish(id: string) {
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: { id, deleted: false },
+    });
+    if (!doc) {
+      throw new NotFoundException(`Document with ID ${id} not found`);
+    }
+
+    if (
+      doc.status !== DocumentStatus.Draft &&
+      doc.status !== DocumentStatus.Published
+    ) {
+      throw new BadRequestException('当前文档状态不允许发布');
+    }
+
+    doc.status = DocumentStatus.Published;
+    doc.publishTime = new Date();
+    const saved = await this.em.save(doc);
+
+    const contentDoc = await this.contentModel
+      .findOne({ _id: doc.contentId, deleted: false })
+      .lean();
+    const content = contentDoc?.content ?? '';
+
+    try {
+      await this.pipelinePublisher.afterPublish(saved);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `投递 RAG 重建消息失败（发布状态不回滚）：documentId=${saved.id}，${message}`,
+      );
+    }
+
+    return { ...saved, content };
   }
 
   /**

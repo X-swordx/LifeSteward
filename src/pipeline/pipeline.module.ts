@@ -1,0 +1,32 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import {
+  DocumentContent,
+  DocumentContentSchema,
+} from '../document/schemas/document-content.schema.js';
+import { ChunkingService } from './chunking.service.js';
+import { EmbeddingService } from './embedding.service.js';
+import { PipelineOrchestrator } from './pipeline.orchestrator.js';
+import { VectorIndexService } from './vector-index.service.js';
+
+/**
+ * RAG 管道模块。
+ *
+ * DocumentContentSchema 在 DocumentModule 也注册过一次；
+ * MongooseModule.forFeature 可重复注册，Nest 按 token 复用同一个 model。
+ */
+@Module({
+  imports: [
+    MongooseModule.forFeature([
+      { name: DocumentContent.name, schema: DocumentContentSchema },
+    ]),
+  ],
+  providers: [
+    ChunkingService,
+    EmbeddingService,
+    VectorIndexService,
+    PipelineOrchestrator,
+  ],
+  exports: [PipelineOrchestrator, VectorIndexService],
+})
+export class PipelineModule {}

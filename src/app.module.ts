@@ -7,6 +7,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { DocumentEntity } from './document/entities/document.entity.js';
 import { DocumentModule } from './document/document.module.js'
+import { MqModule } from './mq/mq.module.js';
 import { StorageModule } from './storage/storage.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -47,6 +48,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       }),
     }),
     DocumentModule,
+    MqModule,
     StorageModule
   ],
   controllers: [AppController],
