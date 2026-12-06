@@ -6,7 +6,7 @@
 
 - [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
 - [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
-- [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（tag learn-v3）
+- [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
 - [ ] v4 ES 文档全文索引
 - [ ] v5 LLM 抽取 + Neo4j 图谱
 - [ ] v6 审核/发布状态机
@@ -112,7 +112,7 @@ T8 端到端验收（全部通过）：
   RabbitMQ 队列 `consumers=1`（消费者正常在线），无积压。
 - 运行环境：应用以 `PORT=3100` 启动，PG/Mongo/RabbitMQ/ES/RustFS 均正常。
 
-v3 回顾（2026-12-06）：`tag learn-v3`。
+v3 回顾（2026-12-06）：`commit d796d43` + `tag learn-v3`。
 T1–T8 全部实现并通过验收，未 push 远端。
 
 下一版 **v4 ES 文档全文索引** 待开始（任务卡待写）。
