@@ -1,12 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { ConsumeMessage } from 'amqplib';
 import { PipelineOrchestrator } from '../pipeline/pipeline.orchestrator.js';
-import { RAG_REINDEX_QUEUE } from './mq.constants.js';
-import type { ReindexMessage } from './messages/pipeline.messages.js';
+import {
+  RAG_REINDEX_QUEUE,
+  SEARCH_INDEX_QUEUE,
+} from './mq.constants.js';
+import type {
+  ReindexMessage,
+  SearchIndexMessage,
+} from './messages/pipeline.messages.js';
 import { RabbitMqService } from './rabbitmq.service.js';
 
 /**
- * 消费 RAG 重建消息 → 调 PipelineOrchestrator。
+ * 消费 RAG / Search 索引消息 → 调 PipelineOrchestrator。
  *
  * 注册时机很关键：必须在构造函数里 registerHandler，
  * 这样 handler 一定在 RabbitMqService.onModuleInit 的 bindConsumers 之前
@@ -23,17 +29,36 @@ export class DocumentPipelineConsumer {
     rabbit.registerHandler(RAG_REINDEX_QUEUE, (message) =>
       this.handleRag(message),
     );
+    rabbit.registerHandler(SEARCH_INDEX_QUEUE, (message) =>
+      this.handleSearch(message),
+    );
   }
 
   private async handleRag(message: ConsumeMessage): Promise<void> {
-    const body = JSON.parse(
-      message.content.toString('utf8'),
-    ) as ReindexMessage;
+    const body = this.parseJson<ReindexMessage>(message);
 
     this.logger.log(
-      `[RAG] 收到重建消息：type=${body.type}, taskId=${body.taskId}, ids=${(body.documentIds ?? []).join(',')}`,
+      `[RAG] 收到索引消息：type=${body.type}, taskId=${body.taskId}, ids=${(body.documentIds ?? []).join(',')}`,
     );
 
     await this.orchestrator.handleRagReindex(body.type, body.documentIds);
+  }
+
+  private async handleSearch(message: ConsumeMessage): Promise<void> {
+    const body = this.parseJson<SearchIndexMessage>(message);
+
+    this.logger.log(
+      `[Search] 收到索引消息：type=${body.type}, taskId=${body.taskId}, documentId=${body.documentId}`,
+    );
+
+    await this.orchestrator.handleSearchIndex(
+      body.type,
+      body.documentId,
+      body.document,
+    );
+  }
+
+  private parseJson<T>(message: ConsumeMessage): T {
+    return JSON.parse(message.content.toString('utf8')) as T;
   }
 }

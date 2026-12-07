@@ -7,7 +7,7 @@
 - [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
 - [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
-- [ ] v4 ES 文档全文索引
+- [x] v4 ES 文档全文索引（tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
 - [ ] v5 LLM 抽取 + Neo4j 图谱
 - [ ] v6 审核/发布状态机
 
@@ -42,7 +42,52 @@
 
 ## 当前任务
 
-**v3 已完成** ✅ — 任务卡：[docs/v3-mq-rag.md](docs/v3-mq-rag.md)
+**v4 已完成** ✅ — 任务卡：
+[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)（tag learn-v4）
+
+v4 实现（2026-12-06）：
+
+- **T1/T2 索引与消息契约**：新增 `kh_document` 文档级全文索引（`_id =
+  document.id`，一条文档一条记录）；新增 Search 交换机 / 队列 / 两个
+  routing key；RAG 交换机补绑 `rag.reindex.delete`。消息类型扩展为 RAG
+  `DELETE_BY_DOC_IDS` 与 Search `INDEX` / `DELETE`。
+- **T3 SearchIndexService**：`title/summary/content` 使用 standard 分词，
+  元数据按 keyword/integer/date 建 mapping；快照正文截断 1000 字；
+  写入 / 删除 `refresh:true`，删除 404 视为成功；ES 初始化失败只 warn。
+- **T4 编排**：`handleRagReindex` 增加 RAG 删除分支；新增
+  `handleSearchIndex(type, documentId, document)`，缺 ID / 缺快照只告警。
+- **T5 发布 / 删除接线**：发布并行投递 RAG 重建 + Search INDEX；删除并行
+  投递 RAG DELETE + Search DELETE。MQ/ES 失败均只记日志，不回滚主数据。
+- **T6/T7 文档服务与单测**：DocumentService 发布 / 软删调用双管道；
+  新增 Publisher 4 条、Orchestrator Search 5 条测试。
+
+v4 E2E 验收（全部通过）：
+
+- 静态：`pnpm build` 通过；`pnpm lint` exit 0（仅 5 条既有
+  `no-misused-spread` 告警）；`pnpm test` 6 文件 / 30 tests 全绿。
+- 正常链路：两篇 > 1000 字文档发布 200 / `status=1`；`kh_document`
+  每篇恰好 1 条，`_id` = 雪花 ID，`content` 恰好 1000 字，`indexedAt`
+  ISO；`kh_chunk` 每篇 4 块。mapping 字段类型与设计一致。
+- 检索隔离：`xylophone9527` 只命中 A，`zebra1738` 只命中 B；
+  `match_phrase` 中文标题各自命中对应文档。
+- 幂等 / 更新：重复发布后 `kh_document` 仍 1 条、`_id` 不变、版本递增；
+  修改标题后重新发布，同一条记录被覆盖，无第二条记录。
+- 删除清理：删除 B 后 1 秒内 `kh_document` / `kh_chunk` 均归零，A 不受
+  影响；token B 搜索为空；重复删除返回 404。
+- 空正文：正文置空后发布 200；`kh_document` 1 条且 `content=null`，
+  `kh_chunk` 0 条（Search 仍是文档级快照，RAG 跳过空正文）。
+- 降级：`RABBITMQ_ENABLED=false` 与 `ELASTICSEARCH_ENABLED=false` 下应用
+  均正常启动、发布/删除 200、两个索引均不新增；停 ES 后启动应用仍成功
+  （两个 IndexService 各 warn）；ES 宕机时删除 200，日志记录两个索引删除
+  失败，消费者不中断。
+- v1/v2/v3 回归：创建/列表/详情/PATCH/软删 404；md/txt/pdf 上传 201 且
+  RustFS URL 200；`kh_chunk` 写入与 kNN 自检索 top1 命中自身；v3 清理正常。
+- 清理：v4 验收文档已软删；两个索引测试记录已清零（`_count=0`）；
+  两个队列均为 `consumers=1` / `messages=0` / 无 unacked。
+- 临时文件 `.v4-e2e.json` 已删除；v4 代码已完成并打 tag learn-v4。
+
+以下为 v3 历史记录。v3 已完成 ✅ — 任务卡：
+[docs/v3-mq-rag.md](docs/v3-mq-rag.md)
 
 T1 基础设施（已由我完成）：
 
@@ -115,7 +160,10 @@ T8 端到端验收（全部通过）：
 v3 回顾（2026-12-06）：`commit d796d43` + `tag learn-v3`。
 T1–T8 全部实现并通过验收，未 push 远端。
 
-下一版 **v4 ES 文档全文索引** 待开始（任务卡待写）。
+v4 已完成（2026-12-07）：`tag learn-v4`；T1–T8 全部实现并通过 E2E 验收。
+推送仍按用户决定暂缓。
+
+下一版 **v5 LLM 抽取 + Neo4j 图谱** 待开始（任务卡待生成）。
 
 v2 回顾（2026-11-22）：`commit 8cd8971` + `tag learn-v2`。
 6 格式 + 图片 PDF 全部 201；错误场景 400/413 全符合；RustFS 匿名读 200；

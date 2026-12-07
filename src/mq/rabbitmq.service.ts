@@ -14,6 +14,11 @@ import {
   RAG_REINDEX_EXCHANGE,
   RAG_REINDEX_QUEUE,
   RAG_RK_BY_IDS,
+  RAG_RK_DELETE,
+  SEARCH_INDEX_EXCHANGE,
+  SEARCH_INDEX_QUEUE,
+  SEARCH_RK_DELETE,
+  SEARCH_RK_INDEX,
 } from './mq.constants.js';
 
 const DEFAULT_URL = 'amqp://guest:guest@localhost:5672';
@@ -174,9 +179,26 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     await ch.assertExchange(RAG_REINDEX_EXCHANGE, 'topic', { durable: true });
     await ch.assertQueue(RAG_REINDEX_QUEUE, { durable: true });
     await ch.bindQueue(RAG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_BY_IDS);
+    // 删除消息和重建消息共用 RAG 队列，多绑一个 routing key。
+    await ch.bindQueue(RAG_REINDEX_QUEUE, RAG_REINDEX_EXCHANGE, RAG_RK_DELETE);
+
+    await ch.assertExchange(SEARCH_INDEX_EXCHANGE, 'topic', {
+      durable: true,
+    });
+    await ch.assertQueue(SEARCH_INDEX_QUEUE, { durable: true });
+    await ch.bindQueue(
+      SEARCH_INDEX_QUEUE,
+      SEARCH_INDEX_EXCHANGE,
+      SEARCH_RK_INDEX,
+    );
+    await ch.bindQueue(
+      SEARCH_INDEX_QUEUE,
+      SEARCH_INDEX_EXCHANGE,
+      SEARCH_RK_DELETE,
+    );
 
     this.logger.log(
-      `RabbitMQ 拓扑已声明（RAG）：exchange=${RAG_REINDEX_EXCHANGE}, queue=${RAG_REINDEX_QUEUE}, rk=${RAG_RK_BY_IDS}`,
+      `RabbitMQ 拓扑已声明（RAG + Search）：rag=${RAG_REINDEX_QUEUE}, search=${SEARCH_INDEX_QUEUE}`,
     );
   }
 

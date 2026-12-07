@@ -14,6 +14,7 @@ import type {
 } from './types/pipeline.types.js';
 import { ChunkingService } from './chunking.service.js';
 import { EmbeddingService } from './embedding.service.js';
+import { SearchIndexService } from './search-index.service.js';
 import { VectorIndexService } from './vector-index.service.js';
 
 /**
@@ -33,12 +34,24 @@ export class PipelineOrchestrator {
     private readonly chunking: ChunkingService,
     private readonly embedding: EmbeddingService,
     private readonly vectorIndex: VectorIndexService,
+    private readonly searchIndex: SearchIndexService,
   ) {}
 
   async handleRagReindex(
     type: string,
     documentIds?: string[],
   ): Promise<void> {
+    if (type === 'DELETE_BY_DOC_IDS') {
+      if (!documentIds?.length) {
+        this.logger.warn('RAG 删除消息缺少 documentIds，跳过');
+        return;
+      }
+      for (const id of documentIds) {
+        await this.vectorIndex.deleteByDocId(id);
+      }
+      return;
+    }
+
     if (type !== 'BY_DOC_IDS' || !documentIds?.length) {
       this.logger.warn(
         `跳过 RAG 重建：type=${type}，documentIds=${documentIds?.join(',') ?? '空'}`,
@@ -58,6 +71,41 @@ export class PipelineOrchestrator {
         );
       }
     }
+  }
+
+  /**
+   * 处理 Search 索引消息。
+   *
+   * INDEX：消息已带快照，直接写 kh_document；
+   * DELETE：按 documentId 删除 kh_document。
+   */
+  async handleSearchIndex(
+    type: string,
+    documentId: string,
+    document?: Record<string, unknown>,
+  ): Promise<void> {
+    if (!documentId) {
+      this.logger.warn(`Search 消息缺少 documentId：type=${type}`);
+      return;
+    }
+
+    if (type === 'DELETE') {
+      await this.searchIndex.deleteDocument(documentId);
+      return;
+    }
+
+    if (type === 'INDEX') {
+      if (!document) {
+        this.logger.warn(
+          `Search INDEX 消息缺少 document 快照：documentId=${documentId}`,
+        );
+        return;
+      }
+      await this.searchIndex.indexDocument(document);
+      return;
+    }
+
+    this.logger.warn(`忽略未支持的 Search 消息：type=${type}`);
   }
 
   private async loadDocumentsByIds(

@@ -339,7 +339,7 @@ export class DocumentService {
   }
 
   /**
-   * 发布文档 → 触发异步 RAG 重建索引。
+   * 发布文档 → 触发异步 RAG 重建 + 文档级搜索索引。
    *
    * v3 只允许草稿 / 已发布进入：已归档、待审核留给后续版本的状态机。
    * 发布成功 ≠ 索引成功：MQ 投递失败只记录，不改变已发布状态；
@@ -370,11 +370,11 @@ export class DocumentService {
     const content = contentDoc?.content ?? '';
 
     try {
-      await this.pipelinePublisher.afterPublish(saved);
+      await this.pipelinePublisher.afterPublish(saved, content);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `投递 RAG 重建消息失败（发布状态不回滚）：documentId=${saved.id}，${message}`,
+        `投递索引消息失败（发布状态不回滚）：documentId=${saved.id}，${message}`,
       );
     }
 
@@ -382,10 +382,12 @@ export class DocumentService {
   }
 
   /**
-     * 软删除文档
-     * Postgres、Mongo 两侧都将 deleted 置为 true（不物理删正文），
-     * 已发布文档会异步清理 ES 搜索索引、向量块与 Neo4j 图谱。
-     */
+   * 软删除文档。
+   *
+   * PG / Mongo 两侧 deleted=true（不物理删正文）；
+   * 之后再异步清理 ES 的两个索引：kh_chunk + kh_document。
+   * MQ 投递失败只记日志，软删状态不回滚。
+   */
   async remove(id: string) {
     const doc = await this.em.findOne(DocumentEntity, {
       where: { id, deleted: false },
@@ -400,6 +402,15 @@ export class DocumentService {
       { _id: doc.contentId },
       { $set: { deleted: true } },
     );
+
+    try {
+      await this.pipelinePublisher.afterUnpublish(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `删除后索引清理投递失败（删除状态不回滚）：documentId=${id}，${message}`,
+      );
+    }
 
     return { id, deleted: true };
   }
