@@ -7,7 +7,7 @@
 - [x] v1 NestJS 骨架 + 文档 CRUD + PG/Mongo + 雪花 ID（commit cd677ce · tag learn-v1）
 - [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
-- [x] v4 ES 文档全文索引（tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
+- [x] v4 ES 文档全文索引（commit d236653 · tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
 - [ ] v5 LLM 抽取 + Neo4j 图谱
 - [ ] v6 审核/发布状态机
 
@@ -43,7 +43,7 @@
 ## 当前任务
 
 **v4 已完成** ✅ — 任务卡：
-[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)（tag learn-v4）
+[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)（commit d236653 · tag learn-v4）
 
 v4 实现（2026-12-06）：
 
@@ -84,7 +84,7 @@ v4 E2E 验收（全部通过）：
   RustFS URL 200；`kh_chunk` 写入与 kNN 自检索 top1 命中自身；v3 清理正常。
 - 清理：v4 验收文档已软删；两个索引测试记录已清零（`_count=0`）；
   两个队列均为 `consumers=1` / `messages=0` / 无 unacked。
-- 临时文件 `.v4-e2e.json` 已删除；v4 代码已完成并打 tag learn-v4。
+- 临时文件 `.v4-e2e.json` 已删除；v4 代码已 commit d236653 + tag learn-v4。
 
 以下为 v3 历史记录。v3 已完成 ✅ — 任务卡：
 [docs/v3-mq-rag.md](docs/v3-mq-rag.md)
@@ -160,8 +160,8 @@ T8 端到端验收（全部通过）：
 v3 回顾（2026-12-06）：`commit d796d43` + `tag learn-v3`。
 T1–T8 全部实现并通过验收，未 push 远端。
 
-v4 已完成（2026-12-07）：`tag learn-v4`；T1–T8 全部实现并通过 E2E 验收。
-推送仍按用户决定暂缓。
+v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
+并通过 E2E 验收。推送仍按用户决定暂缓。
 
 下一版 **v5 LLM 抽取 + Neo4j 图谱** 待开始（任务卡待生成）。
 
