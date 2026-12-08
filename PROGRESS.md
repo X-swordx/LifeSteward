@@ -8,7 +8,7 @@
 - [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
 - [x] v4 ES 文档全文索引（commit d236653 · tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
-- [~] v5 LLM 抽取 + Neo4j 图谱（T1–T8 已验收，等待确认后 commit/tag；任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)）
+- [x] v5 LLM 抽取 + Neo4j 图谱（commit 7f9834c · tag learn-v5；任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)）
 - [ ] v6 审核/发布状态机
 
 ## 阶段 B · 权限管得住
@@ -42,8 +42,8 @@
 
 ## 当前任务
 
-**v5 待确认** ⏳ — T1–T8 已完成并通过 E2E，等待确认后 commit/tag。
-任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)
+**v5 已完成** ✅ — 任务卡：
+[docs/v5-kg-graph.md](docs/v5-kg-graph.md)（commit 7f9834c · tag learn-v5）
 
 - [x] T1 依赖 + Neo4j 容器 + 配置（neo4j-driver 6.3.2 / zod 4.6.7；Neo4j healthy）
 - [x] T2 抽取 Schema / mock / OpenAI 兼容
@@ -94,6 +94,7 @@ v5 E2E 验收（全部通过，2026-12-07）：
   已删除。
 - 运行环境：应用以 `PORT=3100` 启动，`KG_EXTRACTION_PROVIDER=mock`；
   PG/Mongo/RabbitMQ/ES/RustFS/Neo4j 均正常。
+- 收尾：v5 代码已 `commit 7f9834c` + `tag learn-v5`；推送仍按用户决定暂缓。
 
 **v4 已完成** ✅ — 任务卡：
 [docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)（commit d236653 · tag learn-v4）
@@ -216,7 +217,7 @@ T1–T8 全部实现并通过验收，未 push 远端。
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
 
-下一版 **v5 LLM 抽取 + Neo4j 图谱** 待开始（任务卡待生成）。
+下一版 **v6 审核/发布状态机** 待开始（任务卡待生成）。
 
 v2 回顾（2026-11-22）：`commit 8cd8971` + `tag learn-v2`。
 6 格式 + 图片 PDF 全部 201；错误场景 400/413 全符合；RustFS 匿名读 200；

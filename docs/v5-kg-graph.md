@@ -869,4 +869,4 @@ RETURN a.name, r.relation, b.name, r.weight;
 - [x] PROGRESS 与本任务卡标记完成
 - [x] 画布 v5 区块更新
 
-> 验收完成于 2026-12-07；commit / tag 待用户明确确认「v5 完成了」后执行。
+> 验收完成于 2026-12-07；用户确认「v5 完成了」后已执行 `commit 7f9834c` + `tag learn-v5`（2026-12-08）。
