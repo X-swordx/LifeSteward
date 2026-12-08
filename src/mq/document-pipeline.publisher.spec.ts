@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DocumentEntity } from '../document/entities/document.entity.js';
 import { DocumentPipelinePublisher } from './document-pipeline.publisher.js';
 import {
+  KG_GRAPH_EXCHANGE,
+  KG_RK_BUILD_BY_IDS,
+  KG_RK_DELETE,
   RAG_REINDEX_EXCHANGE,
   RAG_RK_BY_IDS,
   RAG_RK_DELETE,
@@ -10,6 +13,7 @@ import {
   SEARCH_RK_INDEX,
 } from './mq.constants.js';
 import type {
+  KgBuildMessage,
   ReindexMessage,
   SearchIndexMessage,
 } from './messages/pipeline.messages.js';
@@ -67,13 +71,13 @@ function findCall(calls: PublishCall[], exchange: string): PublishCall {
 }
 
 describe('DocumentPipelinePublisher', () => {
-  it('afterPublish 并行投递 RAG 与 Search 消息', async () => {
+  it('afterPublish 并行投递 RAG / Search / KG 消息', async () => {
     const { rabbit, calls } = createRabbit();
     const publisher = new DocumentPipelinePublisher(rabbit);
 
     await publisher.afterPublish(createDocument(), 'x'.repeat(1200));
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
 
     const ragCall = findCall(calls, RAG_REINDEX_EXCHANGE);
     expect(ragCall.routingKey).toBe(RAG_RK_BY_IDS);
@@ -93,6 +97,12 @@ describe('DocumentPipelinePublisher', () => {
     expect(snapshot.teamId).toBe('team-1');
     expect(snapshot.isPublic).toBe(true);
     expect(snapshot.content).toHaveLength(1000);
+
+    const kgCall = findCall(calls, KG_GRAPH_EXCHANGE);
+    expect(kgCall.routingKey).toBe(KG_RK_BUILD_BY_IDS);
+    const kgMessage = kgCall.payload as KgBuildMessage;
+    expect(kgMessage.type).toBe('BUILD_BY_DOC_IDS');
+    expect(kgMessage.documentIds).toEqual(['doc-1']);
   });
 
   it('content 未传时快照的 content 为 null', async () => {
@@ -108,13 +118,13 @@ describe('DocumentPipelinePublisher', () => {
     expect(snapshot.content).toBeNull();
   });
 
-  it('afterUnpublish 并行投递两个删除消息', async () => {
+  it('afterUnpublish 并行投递 RAG / Search / KG 删除消息', async () => {
     const { rabbit, calls } = createRabbit();
     const publisher = new DocumentPipelinePublisher(rabbit);
 
     await publisher.afterUnpublish('doc-1');
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
 
     const ragCall = findCall(calls, RAG_REINDEX_EXCHANGE);
     expect(ragCall.routingKey).toBe(RAG_RK_DELETE);
@@ -128,6 +138,12 @@ describe('DocumentPipelinePublisher', () => {
     expect(searchMessage.type).toBe('DELETE');
     expect(searchMessage.documentId).toBe('doc-1');
     expect(searchMessage.document).toBeUndefined();
+
+    const kgCall = findCall(calls, KG_GRAPH_EXCHANGE);
+    expect(kgCall.routingKey).toBe(KG_RK_DELETE);
+    const kgMessage = kgCall.payload as KgBuildMessage;
+    expect(kgMessage.type).toBe('DELETE_BY_DOC_IDS');
+    expect(kgMessage.documentIds).toEqual(['doc-1']);
   });
 
   it('publish 返回 false 时 afterPublish 不抛错', async () => {

@@ -11,6 +11,10 @@ import amqp, {
 } from 'amqp-connection-manager';
 import type { ConfirmChannel, ConsumeMessage } from 'amqplib';
 import {
+  KG_GRAPH_EXCHANGE,
+  KG_GRAPH_QUEUE,
+  KG_RK_BUILD_BY_IDS,
+  KG_RK_DELETE,
   RAG_REINDEX_EXCHANGE,
   RAG_REINDEX_QUEUE,
   RAG_RK_BY_IDS,
@@ -197,8 +201,19 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       SEARCH_RK_DELETE,
     );
 
+    await ch.assertExchange(KG_GRAPH_EXCHANGE, 'topic', {
+      durable: true,
+    });
+    await ch.assertQueue(KG_GRAPH_QUEUE, { durable: true });
+    await ch.bindQueue(
+      KG_GRAPH_QUEUE,
+      KG_GRAPH_EXCHANGE,
+      KG_RK_BUILD_BY_IDS,
+    );
+    await ch.bindQueue(KG_GRAPH_QUEUE, KG_GRAPH_EXCHANGE, KG_RK_DELETE);
+
     this.logger.log(
-      `RabbitMQ 拓扑已声明（RAG + Search）：rag=${RAG_REINDEX_QUEUE}, search=${SEARCH_INDEX_QUEUE}`,
+      `RabbitMQ 拓扑已声明（RAG + Search + KG）：rag=${RAG_REINDEX_QUEUE}, search=${SEARCH_INDEX_QUEUE}, kg=${KG_GRAPH_QUEUE}`,
     );
   }
 

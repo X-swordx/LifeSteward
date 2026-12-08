@@ -2,17 +2,19 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { ConsumeMessage } from 'amqplib';
 import { PipelineOrchestrator } from '../pipeline/pipeline.orchestrator.js';
 import {
+  KG_GRAPH_QUEUE,
   RAG_REINDEX_QUEUE,
   SEARCH_INDEX_QUEUE,
 } from './mq.constants.js';
 import type {
+  KgBuildMessage,
   ReindexMessage,
   SearchIndexMessage,
 } from './messages/pipeline.messages.js';
 import { RabbitMqService } from './rabbitmq.service.js';
 
 /**
- * 消费 RAG / Search 索引消息 → 调 PipelineOrchestrator。
+ * 消费 RAG / Search / KG 消息 → 调 PipelineOrchestrator。
  *
  * 注册时机很关键：必须在构造函数里 registerHandler，
  * 这样 handler 一定在 RabbitMqService.onModuleInit 的 bindConsumers 之前
@@ -31,6 +33,9 @@ export class DocumentPipelineConsumer {
     );
     rabbit.registerHandler(SEARCH_INDEX_QUEUE, (message) =>
       this.handleSearch(message),
+    );
+    rabbit.registerHandler(KG_GRAPH_QUEUE, (message) =>
+      this.handleKg(message),
     );
   }
 
@@ -56,6 +61,16 @@ export class DocumentPipelineConsumer {
       body.documentId,
       body.document,
     );
+  }
+
+  private async handleKg(message: ConsumeMessage): Promise<void> {
+    const body = this.parseJson<KgBuildMessage>(message);
+
+    this.logger.log(
+      `[KG] 收到建图消息：type=${body.type}, taskId=${body.taskId}, ids=${(body.documentIds ?? []).join(',')}`,
+    );
+
+    await this.orchestrator.handleKgBuild(body.type, body.documentIds);
   }
 
   private parseJson<T>(message: ConsumeMessage): T {

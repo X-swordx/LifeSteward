@@ -8,7 +8,7 @@
 - [x] v2 文件上传/解析 + RustFS（commit 8cd8971 · tag learn-v2）
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
 - [x] v4 ES 文档全文索引（commit d236653 · tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
-- [ ] v5 LLM 抽取 + Neo4j 图谱
+- [~] v5 LLM 抽取 + Neo4j 图谱（T1–T8 已验收，等待确认后 commit/tag；任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)）
 - [ ] v6 审核/发布状态机
 
 ## 阶段 B · 权限管得住
@@ -41,6 +41,59 @@
 ---
 
 ## 当前任务
+
+**v5 待确认** ⏳ — T1–T8 已完成并通过 E2E，等待确认后 commit/tag。
+任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)
+
+- [x] T1 依赖 + Neo4j 容器 + 配置（neo4j-driver 6.3.2 / zod 4.6.7；Neo4j healthy）
+- [x] T2 抽取 Schema / mock / OpenAI 兼容
+- [x] T3 GraphBuildService
+- [x] T4 KG MQ 契约与拓扑
+- [x] T5 Orchestrator / Module / DocumentService 注释
+- [x] T6 单元测试（9 文件 / 50 tests）
+- [x] T7 build / lint / test（lint 仅 5 条既有告警）
+- [x] T8 E2E 验收与清理
+
+v5 E2E 验收（全部通过，2026-12-07）：
+
+- **静态**：`pnpm build` 通过；`pnpm lint` exit 0（仅 5 条既有
+  `no-misused-spread` 告警）；`pnpm test` 9 文件 / 50 tests 全绿。
+- **正常建图**：文档 A 发布后图谱恰有 1 个 `KnowledgeDocument`、1 个
+  `DocumentChunk`、3 个 `KnowledgeEntity`（财务部 ORGANIZATION /
+  差旅报销制度 POLICY / 员工 PERSON）；2 条 `RELATED_TO`，边属性
+  `relation=RESPONSIBLE_FOR`（weight 0.9）、`RELATED_TO`（weight 0.8，
+  未登记关系类型按设计归一）；文档节点 `teamId/status/isPublic/updatedAt`
+  与 PG 元数据一致。
+- **幂等 / 更新**：重复发布 A 后节点、chunk、实体、关系数量不变，
+  `chunkId` 不变，`updatedAt` 变化证明重建确实执行；PATCH 标题后重新发布，
+  同一文档节点 title 更新，无新增节点。
+- **空正文**：B 先带标记发布，确认图存在；PATCH 正文为 `''` 后重新发布，
+  B 的文档节点、chunk、MENTIONS 全部删除，仅被 B 提及的
+  `临时项目组/临时流程` 被孤儿清理删除。注：RAG 对空正文沿用 v3/v4
+  「跳过重建」语义，旧向量块在文档删除时清理；v5 图分支显式先删旧图。
+- **共享实体**：A、C 都提及 `财务部`，图谱中只有 1 个节点、MENTIONS 来自
+  2 个 chunk；删除 C 后 `财务部` 保留，`采购制度` 被孤儿清理；删除 A 后
+  共享实体按预期清理。
+- **删除清理**：DELETE A/B/C/R 后图谱文档节点、chunk、实体全部归零；
+  ES `kh_chunk` / `kh_document` 按 ID 归零；重复删除 A 返回 404。
+- **v1–v4 回归**：创建 / 列表 / 详情 / PATCH / 软删后 404；md 上传 201、
+  RustFS URL 可用、正文解析正确；`kh_chunk` 写入且 embedding 1024 维，
+  kNN 自检索 top1 命中自身；`kh_document` 唯一 token 命中且 `_id` 正确。
+- **降级**：`NEO4J_ENABLED=false` 启动 warn「已禁用」，发布/删除 200，
+  RAG/Search 正常写入，图 0，日志「跳过 KG 构建」；Neo4j 未启动时应用
+  正常启动并 warn「Neo4j 不可用」，发布/删除 200，RAG/Search 不受阻；
+  运行中停 Neo4j 后发布/删除 200，KG 构建与删除仅记 ERROR，消费者不中断；
+  `RABBITMQ_ENABLED=false` 启动 warn，发布/删除 200，三条管道均跳过投递，
+  ES/Neo4j 无数据；`KG_EXTRACTION_PROVIDER=openai` 且无 Key 时启动
+  fail-fast 并明确提示缺 Key。
+- **恢复与队列**：Neo4j 重启后 healthy，应用重新连接成功；三个队列
+  `kh.rag.reindex.queue` / `kh.search.index.queue` / `kh.kg.graph.queue`
+  均为 `consumers=1`、`messages=0`、`unacked=0`。
+- **清理**：验收文档全部软删；`kh_chunk` / `kh_document` 总计数 0；
+  Neo4j 总节点数 0；临时脚本 `.v5-e2e.mjs` / `.v5-degrade-check.mjs`
+  已删除。
+- 运行环境：应用以 `PORT=3100` 启动，`KG_EXTRACTION_PROVIDER=mock`；
+  PG/Mongo/RabbitMQ/ES/RustFS/Neo4j 均正常。
 
 **v4 已完成** ✅ — 任务卡：
 [docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)（commit d236653 · tag learn-v4）

@@ -7,6 +7,7 @@ import {
   DocumentContent,
   DocumentContentDocument,
 } from '../document/schemas/document-content.schema.js';
+import { DocumentStatus } from '../document/document-status.js';
 import { DocumentEntity } from '../document/entities/document.entity.js';
 import type {
   DocumentChunk,
@@ -14,11 +15,16 @@ import type {
 } from './types/pipeline.types.js';
 import { ChunkingService } from './chunking.service.js';
 import { EmbeddingService } from './embedding.service.js';
+import { GraphBuildService } from './graph-build.service.js';
 import { SearchIndexService } from './search-index.service.js';
 import { VectorIndexService } from './vector-index.service.js';
 
 /**
- * RAG 索引编排：加载 PG 元数据 + Mongo 正文 → 分块 → 嵌入 → 写 ES。
+ * 知识管线编排：加载 PG 元数据 + Mongo 正文 → 分块 / 嵌入 / 建图。
+ *
+ * - RAG：分块 → Embedding → ES kh_chunk
+ * - Search：文档快照 → ES kh_document
+ * - KG：分块 → LLM 抽实体关系 → Neo4j
  *
  * 每篇文档单独 try/catch：一篇失败不能中断同批其他文档。
  */
@@ -35,6 +41,7 @@ export class PipelineOrchestrator {
     private readonly embedding: EmbeddingService,
     private readonly vectorIndex: VectorIndexService,
     private readonly searchIndex: SearchIndexService,
+    private readonly graphBuild: GraphBuildService,
   ) {}
 
   async handleRagReindex(
@@ -108,6 +115,57 @@ export class PipelineOrchestrator {
     this.logger.warn(`忽略未支持的 Search 消息：type=${type}`);
   }
 
+  /**
+   * 处理 KG 建图 / 删图消息。
+   *
+   * - DELETE_BY_DOC_IDS：逐 ID 删除文档图；单个失败不阻断其余 ID；
+   * - BUILD_BY_DOC_IDS：按 ID 加载文档；
+   * - BUILD_ALL：加载全部已发布文档，用于手工重建整图。
+   */
+  async handleKgBuild(
+    type: string,
+    documentIds?: string[],
+  ): Promise<void> {
+    if (type === 'DELETE_BY_DOC_IDS') {
+      if (!documentIds?.length) {
+        this.logger.warn('KG 删除消息缺少 documentIds，跳过');
+        return;
+      }
+      for (const id of documentIds) {
+        try {
+          await this.graphBuild.deleteForDocument(id);
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          this.logger.error(
+            `KG 删除失败：documentId=${id}，${message}`,
+          );
+        }
+      }
+      return;
+    }
+
+    const documents =
+      type === 'BUILD_BY_DOC_IDS' && documentIds?.length
+        ? await this.loadDocumentsByIds(documentIds)
+        : type === 'BUILD_ALL'
+          ? await this.loadAllPublishedDocuments()
+          : [];
+
+    if (documents.length === 0) {
+      this.logger.warn(
+        `忽略未支持或空的 KG 消息：type=${type}，documentIds=${documentIds?.join(',') ?? '空'}`,
+      );
+      return;
+    }
+
+    this.logger.log(
+      `KG 开始建图：type=${type}, total=${documents.length}`,
+    );
+    // buildBatch 内部逐篇 catch：一篇失败不中断同批。
+    await this.graphBuild.buildBatch(documents);
+  }
+
   private async loadDocumentsByIds(
     documentIds: string[],
   ): Promise<PipelineDocument[]> {
@@ -126,24 +184,56 @@ export class PipelineOrchestrator {
         .findOne({ _id: document.contentId, deleted: false })
         .lean();
 
-      documents.push({
-        id: document.id,
-        title: document.title,
-        content: contentDoc?.content ?? '',
-        summary: document.summary,
-        categoryId: document.categoryId,
-        authorId: document.authorId,
-        teamId: document.teamId,
-        status: document.status,
-        tags: document.tags,
-        isPublic: document.isPublic,
-        publishTime: document.publishTime,
-        createdAt: document.createdAt,
-        updatedAt: document.updatedAt,
-      });
+      documents.push(
+        this.toPipelineDoc(document, contentDoc?.content ?? ''),
+      );
     }
 
     return documents;
+  }
+
+  /** 加载全部已发布且未删除的文档，供 BUILD_ALL 重建整图 */
+  private async loadAllPublishedDocuments(): Promise<PipelineDocument[]> {
+    const documents = await this.em.find(DocumentEntity, {
+      where: { deleted: false, status: DocumentStatus.Published },
+      order: { createdAt: 'ASC' },
+    });
+
+    const result: PipelineDocument[] = [];
+    for (const document of documents) {
+      const contentDoc = await this.contentModel
+        .findOne({ _id: document.contentId, deleted: false })
+        .lean();
+      result.push(
+        this.toPipelineDoc(document, contentDoc?.content ?? ''),
+      );
+    }
+    return result;
+  }
+
+  /** PG 元数据 + Mongo 正文 → 各管道共用的文档快照 */
+  private toPipelineDoc(
+    document: DocumentEntity,
+    content: string,
+  ): PipelineDocument {
+    return {
+      id: document.id,
+      title: document.title,
+      content,
+      summary: document.summary,
+      categoryId: document.categoryId,
+      authorId: document.authorId,
+      teamId: document.teamId,
+      status: document.status,
+      tags: document.tags,
+      isPublic: document.isPublic,
+      viewCount: document.viewCount,
+      likeCount: document.likeCount,
+      commentCount: document.commentCount,
+      publishTime: document.publishTime,
+      createdAt: document.createdAt,
+      updatedAt: document.updatedAt,
+    };
   }
 
   private async reindexOne(document: PipelineDocument): Promise<void> {

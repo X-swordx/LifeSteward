@@ -339,7 +339,7 @@ export class DocumentService {
   }
 
   /**
-   * 发布文档 → 触发异步 RAG 重建 + 文档级搜索索引。
+   * 发布文档 → 触发异步 RAG 重建 + 文档级搜索索引 + KG 建图。
    *
    * v3 只允许草稿 / 已发布进入：已归档、待审核留给后续版本的状态机。
    * 发布成功 ≠ 索引成功：MQ 投递失败只记录，不改变已发布状态；
@@ -385,7 +385,7 @@ export class DocumentService {
    * 软删除文档。
    *
    * PG / Mongo 两侧 deleted=true（不物理删正文）；
-   * 之后再异步清理 ES 的两个索引：kh_chunk + kh_document。
+   * 之后再异步清理 ES 两个索引（kh_chunk + kh_document）与 Neo4j 图谱。
    * MQ 投递失败只记日志，软删状态不回滚。
    */
   async remove(id: string) {

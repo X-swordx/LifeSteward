@@ -20,6 +20,31 @@ export interface DocumentChunk {
   embedding?: number[];
 }
 
+/** 图谱实体（如「财务部」「差旅报销制度」） */
+export interface ExtractedEntity {
+  name: string;
+  /** PERSON / ORGANIZATION / CONCEPT 等，见 kg-extraction.schema.ts */
+  type: string;
+  description?: string;
+  aliases?: string[];
+}
+
+/** 实体间关系：source -[RELATED_TO {relation}]-> target */
+export interface ExtractedRelation {
+  source: string;
+  target: string;
+  relation: string;
+  weight?: number;
+}
+
+/** 单个 chunk 的抽取结果 */
+export interface ExtractionResult {
+  /** 由 GraphBuildService 回填，用于建 MENTIONS 边 */
+  chunkId?: string;
+  entities: ExtractedEntity[];
+  relations: ExtractedRelation[];
+}
+
 /** 从 PG 元数据 + Mongo 正文拼出的管线输入 */
 export interface PipelineDocument {
   id: string;
@@ -32,6 +57,9 @@ export interface PipelineDocument {
   status: number;
   tags?: string | null;
   isPublic?: boolean;
+  viewCount?: number;
+  likeCount?: number;
+  commentCount?: number;
   publishTime?: Date | string | null;
   createdAt?: Date | string | null;
   updatedAt?: Date | string | null;

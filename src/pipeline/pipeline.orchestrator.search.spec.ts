@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DocumentContentDocument } from '../document/schemas/document-content.schema.js';
 import type { ChunkingService } from './chunking.service.js';
 import type { EmbeddingService } from './embedding.service.js';
+import type { GraphBuildService } from './graph-build.service.js';
 import { PipelineOrchestrator } from './pipeline.orchestrator.js';
 import type { SearchIndexService } from './search-index.service.js';
 import type { VectorIndexService } from './vector-index.service.js';
@@ -22,6 +23,10 @@ function createOrchestrator() {
     indexDocument,
     deleteDocument,
   } as unknown as SearchIndexService;
+  const graphBuild = {
+    deleteForDocument: vi.fn(async () => undefined),
+    buildBatch: vi.fn(async () => undefined),
+  } as unknown as GraphBuildService;
 
   const orchestrator = new PipelineOrchestrator(
     {} as EntityManager,
@@ -30,6 +35,7 @@ function createOrchestrator() {
     {} as EmbeddingService,
     vectorIndex,
     searchIndex,
+    graphBuild,
   );
 
   return {
