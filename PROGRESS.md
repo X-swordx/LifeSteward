@@ -9,7 +9,7 @@
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
 - [x] v4 ES 文档全文索引（commit d236653 · tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
 - [x] v5 LLM 抽取 + Neo4j 图谱（commit 7f9834c · tag learn-v5；任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)）
-- [~] v6 审核/发布状态机（任务卡：[docs/v6-review-workflow.md](docs/v6-review-workflow.md)）
+- [x] v6 审核/发布状态机（commit 7df38c2 · tag learn-v6；任务卡：[docs/v6-review-workflow.md](docs/v6-review-workflow.md)）
 
 ## 阶段 B · 权限管得住
 
@@ -42,8 +42,8 @@
 
 ## 当前任务
 
-**v6 验收完成，待用户确认** ✅ — 任务卡：
-[docs/v6-review-workflow.md](docs/v6-review-workflow.md)
+**v6 已完成** ✅ — 任务卡：
+[docs/v6-review-workflow.md](docs/v6-review-workflow.md)（commit 7df38c2 · tag learn-v6）
 
 - [x] T1 数据模型与配置（审核表 / 实体 / AppModule / env 开关）
 - [x] T2 审核服务 + DTO（submit / approve / reject / tasks / current / history）
@@ -86,6 +86,7 @@ v6 E2E 验收（2026-12-09，全部通过）：
   `document_id` 清空；ES `kh_document` / `kh_chunk` 与 Neo4j 全部归零；
   三队列 `consumers=1 / messages=0 / unacked=0`；临时 E2E 脚本删除；
   `.env` 未读写。
+- 收尾：v6 代码已 `commit 7df38c2` + `tag learn-v6`；推送仍按用户决定暂缓。
 
 **v5 已完成** ✅ — 任务卡：
 [docs/v5-kg-graph.md](docs/v5-kg-graph.md)（commit 7f9834c · tag learn-v5）
@@ -262,8 +263,8 @@ T1–T8 全部实现并通过验收，未 push 远端。
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
 
-**v6 审核/发布状态机** 已通过 E2E 验收（2026-12-09），等待用户确认
-「v6 完成了」后 commit / tag；任务卡：
+**v6 审核/发布状态机** 已完成并通过 E2E 验收（2026-12-09）：
+`commit 7df38c2` + `tag learn-v6`；推送仍按用户决定暂缓。任务卡：
 [docs/v6-review-workflow.md](docs/v6-review-workflow.md)。
 
 v2 回顾（2026-11-22）：`commit 8cd8971` + `tag learn-v2`。
