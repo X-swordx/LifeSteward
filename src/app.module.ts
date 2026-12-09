@@ -5,6 +5,7 @@ import { createObserveModule } from '@nestjs/observe';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { DocumentReviewEntity } from './document/entities/document-review.entity.js';
 import { DocumentEntity } from './document/entities/document.entity.js';
 import { DocumentModule } from './document/document.module.js'
 import { MqModule } from './mq/mq.module.js';
@@ -33,7 +34,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         username: config.get<string>('POSTGRES_USER', 'user'),
         password: config.get<string>('POSTGRES_PASSWORD', '123456'),
         database: config.get<string>('POSTGRES_DB', 'knowledge_hub'),
-        entities: [DocumentEntity],
+        entities: [DocumentEntity, DocumentReviewEntity],
         // 表结构由 init-scripts/postgresql/init.sql 管理，禁止 TypeORM 自动改表。
         synchronize: false,
       }),

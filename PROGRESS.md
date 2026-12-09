@@ -9,7 +9,7 @@
 - [x] v3 RabbitMQ + 分块 + Embedding + ES 向量（commit d796d43 · tag learn-v3）
 - [x] v4 ES 文档全文索引（commit d236653 · tag learn-v4；任务卡：[docs/v4-es-fulltext.md](docs/v4-es-fulltext.md)）
 - [x] v5 LLM 抽取 + Neo4j 图谱（commit 7f9834c · tag learn-v5；任务卡：[docs/v5-kg-graph.md](docs/v5-kg-graph.md)）
-- [ ] v6 审核/发布状态机
+- [~] v6 审核/发布状态机（任务卡：[docs/v6-review-workflow.md](docs/v6-review-workflow.md)）
 
 ## 阶段 B · 权限管得住
 
@@ -41,6 +41,51 @@
 ---
 
 ## 当前任务
+
+**v6 验收完成，待用户确认** ✅ — 任务卡：
+[docs/v6-review-workflow.md](docs/v6-review-workflow.md)
+
+- [x] T1 数据模型与配置（审核表 / 实体 / AppModule / env 开关）
+- [x] T2 审核服务 + DTO（submit / approve / reject / tasks / current / history）
+- [x] T3 文档状态机重构（create / update / publish / archive / save-draft / remove）
+- [x] T4 控制器与模块接线（路由顺序 / providers）
+- [x] T5 单元测试（review service + document service，新增 31 条）
+- [x] T6 build / lint / test（11 文件 / 81 tests；lint 仅 5 条既有告警）
+- [x] T7 E2E（审核主流程 / 驳回 / 状态变更 / 免审 / 索引一致性 / 回归）
+- [x] T8 清理 + PROGRESS + 画布（commit / tag 等用户确认「v6 完成了」后执行）
+
+v6 规划要点：
+
+- 状态机：`Draft(0) → PendingReview(3) → Published(1) → Archived(2)`；
+  驳回回 `Draft`，已发布可 `save-draft` 回 `Draft`。
+- 审核表：一次 submit 一行，`review_result` NULL=待审 / 1=通过 / 2=驳回；
+  同一文档同时最多一条待审。
+- 索引不变式：只有 `Published` 有 RAG/Search/KG；离开 `Published` 清索引，
+  审核通过重建；需审模式下已发布改正文暂留旧索引，提审时清。
+- 开关：`DOCUMENT_REQUIRE_APPROVAL=true`（默认）；只有字面量 `false` 关闭。
+- 审核人身份暂由请求体传入，v7 JWT 接管。
+
+v6 E2E 验收（2026-12-09，全部通过）：
+
+- §8.3/§8.4 审核主流程：草稿 / 已发布提审 → 待审；通过 → 已发布并重建
+  RAG/Search/KG；驳回 → 草稿且不建索引；重复提审、重复审核、待审直发、
+  归档 / 重复归档、`save-draft` / 重复 `save-draft`、待审删除、审核行保留、
+  残留待审行守卫均符合 400 预期（50 项断言）。
+- §8.5 免审模式（`DOCUMENT_REQUIRE_APPROVAL=false`）：创建即发布、
+  草稿发布、已发布改正文即时重建索引、归档 / 归档后重发、删除清理，
+  全程无审核行、待办为 0（47 项断言）。
+- §8.6 核心回归：CRUD / 软删 404；md / txt / 手写 PDF 上传、RustFS URL
+  可读、正文解析正确；`kh_document` 快照、RAG 分块 embedding 1024 维、
+  kNN top1 命中自身；KG `KnowledgeDocument`/`DocumentChunk`/
+  `KnowledgeEntity`/`RELATED_TO` 计数正确；已发布删除后 ES / Neo4j
+  归零；空正文可发布且 RAG 跳过（80 项断言通过，最终全局计数复核为 0）。
+- 降级：`RABBITMQ_ENABLED=false` 下提审 / 通过仍 200、状态不回滚、
+  索引不写；`NEO4J_ENABLED=false` 下通过 / 删除仍 200、KG 跳过、
+  RAG/Search 正常（各 14 项断言）。
+- §8.7 清理：v6 验收文档全部软删，`kh_document_review` 按测试
+  `document_id` 清空；ES `kh_document` / `kh_chunk` 与 Neo4j 全部归零；
+  三队列 `consumers=1 / messages=0 / unacked=0`；临时 E2E 脚本删除；
+  `.env` 未读写。
 
 **v5 已完成** ✅ — 任务卡：
 [docs/v5-kg-graph.md](docs/v5-kg-graph.md)（commit 7f9834c · tag learn-v5）
@@ -217,7 +262,9 @@ T1–T8 全部实现并通过验收，未 push 远端。
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
 
-下一版 **v6 审核/发布状态机** 待开始（任务卡待生成）。
+**v6 审核/发布状态机** 已通过 E2E 验收（2026-12-09），等待用户确认
+「v6 完成了」后 commit / tag；任务卡：
+[docs/v6-review-workflow.md](docs/v6-review-workflow.md)。
 
 v2 回顾（2026-11-22）：`commit 8cd8971` + `tag learn-v2`。
 6 格式 + 图片 PDF 全部 201；错误场景 400/413 全符合；RustFS 匿名读 200；

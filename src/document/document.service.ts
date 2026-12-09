@@ -14,7 +14,12 @@ import {
 } from './schemas/document-content.schema.js';
 import { CreateDocumentDto } from './dto/create-document.dto.js';
 import { nextSnowflakeId } from '../common/snowflake-id.js';
-import { canEditContent, DocumentStatus } from './document-status.js';
+import {
+  canArchive,
+  canEditContent,
+  canPublishFrom,
+  DocumentStatus,
+} from './document-status.js';
 import { DocumentEntity } from './entities/document.entity.js';
 import { QueryDocumentDto } from './dto/query-document.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
@@ -27,6 +32,7 @@ import {
 } from './parser/utils/markdown.util.js';
 import { RustfsService } from '../storage/rustfs.service.js';
 import { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
+import { DocumentReviewService } from './document-review.service.js';
 
 @Injectable()
 export class DocumentService {
@@ -42,6 +48,8 @@ export class DocumentService {
     private readonly fileParserService: FileParserService,
     private readonly rustfs: RustfsService,
     private readonly pipelinePublisher: DocumentPipelinePublisher,
+    /** 发布审核：是否需审、提交 / 通过 / 驳回 */
+    private readonly reviewService: DocumentReviewService,
   ) { }
 
   /**
@@ -50,9 +58,27 @@ export class DocumentService {
      * 若 Postgres 写入失败，回滚删除已写入的 Mongo 正文，避免脏数据
      */
   async create(dto: CreateDocumentDto) {
+    const requestedStatus = dto.status ?? DocumentStatus.Draft;
+
+    // 创建时只允许草稿或已发布；Archived / PendingReview 不能直接创建
+    if (
+      requestedStatus !== DocumentStatus.Draft &&
+      requestedStatus !== DocumentStatus.Published
+    ) {
+      throw new BadRequestException('创建文档仅允许草稿或已发布状态');
+    }
+
+    // 开启审核时，「创建即发布」会绕过审核流水，必须先建草稿再走 publish
+    if (
+      requestedStatus === DocumentStatus.Published &&
+      this.reviewService.isRequireApproval()
+    ) {
+      throw new BadRequestException('开启审核时请先创建草稿，再提交发布/审核');
+    }
+
     const id = nextSnowflakeId();
     const wordCount = this.countWords(dto.content);
-    const status = dto.status ?? DocumentStatus.Draft;
+    const status = requestedStatus;
     const contentSummary = dto.summary ?? this.buildContentSummary(dto.content);
 
     // 1. 写 Mongo 正文
@@ -90,6 +116,12 @@ export class DocumentService {
       });
 
       const saved = await this.em.save(doc);
+
+      // 只有免审模式能走到这里；审核模式创建即发布已在上方拒绝
+      if (status === DocumentStatus.Published) {
+        await this.safePublish(saved, dto.content);
+      }
+
       return { ...saved, content: dto.content };
     } catch (error) {
       // 3. Postgres 失败：物理删除刚写的 Mongo 正文
@@ -259,6 +291,8 @@ export class DocumentService {
       throw new NotFoundException(`Document with ID ${id} not found`);
     }
 
+    const oldStatus = doc.status;
+
     // —— 状态与编辑权限（待审核中不可改正文）——
     if (doc.status === DocumentStatus.PendingReview) {
       if (dto.content !== undefined || dto.title !== undefined) {
@@ -281,7 +315,12 @@ export class DocumentService {
       }
     }
 
+    let contentChanged = false;
+    let newContent: string | undefined;
+
     if (dto.content !== undefined) {
+      contentChanged = true;
+      newContent = dto.content;
       const contentSummary = dto.summary ?? this.buildContentSummary(dto.content);
       const result = await this.contentModel.updateOne(
         { _id: doc.contentId, deleted: false },
@@ -318,34 +357,68 @@ export class DocumentService {
     if (dto.remark !== undefined) doc.remark = dto.remark;
     if (dto.isPublic !== undefined) doc.isPublic = dto.isPublic;
     if (dto.updateBy !== undefined) doc.updateBy = dto.updateBy;
-    if (dto.status !== undefined) {
-      if (
-        dto.status === DocumentStatus.Published &&
-        doc.status !== DocumentStatus.Published
-      ) {
-        doc.publishTime = new Date();
-      }
-      doc.status = dto.status;
-    }
 
     const saved = await this.em.save(doc);
-    if (dto.content !== undefined) {
-      return { ...saved, content: dto.content };
-    }
+    const finalContent = newContent ?? (await this.loadContent(doc.contentId));
 
-    const contentDoc = await this.contentModel.findOne({ _id: doc.contentId, deleted: false }).lean();
-    return { ...saved, content: contentDoc?.content ?? '' };
+    await this.syncPipelineAfterUpdate(
+      saved,
+      oldStatus,
+      saved.status,
+      contentChanged,
+      finalContent,
+    );
 
+    return { ...saved, content: finalContent };
   }
 
   /**
-   * 发布文档 → 触发异步 RAG 重建 + 文档级搜索索引 + KG 建图。
+   * 发布文档。
    *
-   * v3 只允许草稿 / 已发布进入：已归档、待审核留给后续版本的状态机。
-   * 发布成功 ≠ 索引成功：MQ 投递失败只记录，不改变已发布状态；
-   * 之后重新发布即可重建索引。
+   * - 需审模式：Draft / Published → PendingReview（不建索引；
+   *   来自 Published 时由 submitForReview 清掉旧索引）
+   * - 免审模式：Draft / Published / Archived → Published + 建索引
+   *
+   * Archived 在需审模式下直接重新上架（不再走审核），PendingReview 一律拒绝。
    */
   async publish(id: string) {
+    this.logger.log(`发布文档：documentId=${id}`);
+
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: { id, deleted: false },
+    });
+    if (!doc) {
+      throw new NotFoundException(`Document with ID ${id} not found`);
+    }
+
+    if (!canPublishFrom(doc.status)) {
+      throw new BadRequestException('当前文档状态不允许发布');
+    }
+
+    if (doc.status === DocumentStatus.PendingReview) {
+      throw new BadRequestException('文档审核中，请等待审核结果');
+    }
+
+    if (this.reviewService.isRequireApproval()) {
+      if (
+        doc.status === DocumentStatus.Draft ||
+        doc.status === DocumentStatus.Published
+      ) {
+        const saved = await this.reviewService.submitForReview(id);
+        const content = await this.loadContent(saved.contentId);
+        return { ...saved, content };
+      }
+    }
+
+    return this.directPublish(id);
+  }
+
+  /**
+   * 免审直接发布：状态置为 Published 并重建索引。
+   *
+   * 审核通过路径不调用它（approveReview 已自行改状态并投递），避免二次投递。
+   */
+  async directPublish(id: string) {
     const doc = await this.em.findOne(DocumentEntity, {
       where: { id, deleted: false },
     });
@@ -355,7 +428,9 @@ export class DocumentService {
 
     if (
       doc.status !== DocumentStatus.Draft &&
-      doc.status !== DocumentStatus.Published
+      doc.status !== DocumentStatus.Published &&
+      doc.status !== DocumentStatus.Archived &&
+      doc.status !== DocumentStatus.PendingReview
     ) {
       throw new BadRequestException('当前文档状态不允许发布');
     }
@@ -363,22 +438,51 @@ export class DocumentService {
     doc.status = DocumentStatus.Published;
     doc.publishTime = new Date();
     const saved = await this.em.save(doc);
+    const content = await this.loadContent(saved.contentId);
+    await this.safePublish(saved, content);
 
-    const contentDoc = await this.contentModel
-      .findOne({ _id: doc.contentId, deleted: false })
-      .lean();
-    const content = contentDoc?.content ?? '';
+    this.logger.log(`文档发布成功：documentId=${id}`);
+    return { ...saved, content };
+  }
 
-    try {
-      await this.pipelinePublisher.afterPublish(saved, content);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `投递索引消息失败（发布状态不回滚）：documentId=${saved.id}，${message}`,
-      );
+  /** 归档：Published → Archived，清索引 */
+  async archive(id: string) {
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: { id, deleted: false },
+    });
+    if (!doc) {
+      throw new NotFoundException(`Document with ID ${id} not found`);
+    }
+    if (!canArchive(doc.status)) {
+      throw new BadRequestException('只有已发布文档可以归档');
     }
 
-    return { ...saved, content };
+    doc.status = DocumentStatus.Archived;
+    const saved = await this.em.save(doc);
+    await this.safeUnpublish(id);
+
+    this.logger.log(`文档已归档：documentId=${id}`);
+    return saved;
+  }
+
+  /** 已发布 → 草稿（保存草稿），清索引 */
+  async saveAsDraft(id: string) {
+    const doc = await this.em.findOne(DocumentEntity, {
+      where: { id, deleted: false },
+    });
+    if (!doc) {
+      throw new NotFoundException(`Document with ID ${id} not found`);
+    }
+    if (doc.status !== DocumentStatus.Published) {
+      throw new BadRequestException('只有已发布文档可以保存为草稿');
+    }
+
+    doc.status = DocumentStatus.Draft;
+    const saved = await this.em.save(doc);
+    await this.safeUnpublish(id);
+
+    this.logger.log(`文档已保存为草稿：documentId=${id}`);
+    return saved;
   }
 
   /**
@@ -395,6 +499,12 @@ export class DocumentService {
     if (!doc) {
       throw new NotFoundException(`Document ${id} not found`);
     }
+
+    // 只有已发布文档有索引；草稿 / 待审 / 归档删除时无需投递 unpublish
+    if (doc.status === DocumentStatus.Published) {
+      await this.safeUnpublish(id);
+    }
+
     doc.deleted = true;
     await this.em.save(doc);
 
@@ -403,16 +513,67 @@ export class DocumentService {
       { $set: { deleted: true } },
     );
 
+    return { id, deleted: true };
+  }
+
+  /**
+   * 更新后根据状态变化同步索引。
+   *
+   * - Published → 非 Published：立即清索引
+   * - 仍为 Published 且正文变化：免审模式立即重建；需审模式等再次提审 / 通过
+   */
+  private async syncPipelineAfterUpdate(
+    doc: DocumentEntity,
+    oldStatus: DocumentStatus,
+    newStatus: DocumentStatus,
+    contentChanged: boolean,
+    content: string,
+  ) {
+    const wasPublished = oldStatus === DocumentStatus.Published;
+    const isPublished = newStatus === DocumentStatus.Published;
+
+    if (wasPublished && !isPublished) {
+      await this.safeUnpublish(doc.id);
+      return;
+    }
+
+    if (isPublished && contentChanged) {
+      if (!this.reviewService.isRequireApproval()) {
+        await this.safePublish(doc, content);
+      }
+    }
+  }
+
+  /** 从 Mongo 读取正文（发布 / 审核通过后建索引用） */
+  private async loadContent(contentId: string): Promise<string> {
+    const contentDoc = await this.contentModel
+      .findOne({ _id: contentId, deleted: false })
+      .lean();
+    return contentDoc?.content ?? '';
+  }
+
+  /** 投递 MQ：RAG + Search + KG；失败只告警，不回滚文档状态 */
+  private async safePublish(doc: DocumentEntity, content: string) {
     try {
-      await this.pipelinePublisher.afterUnpublish(id);
+      await this.pipelinePublisher.afterPublish(doc, content);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `删除后索引清理投递失败（删除状态不回滚）：documentId=${id}，${message}`,
+        `索引投递失败（不影响文档状态）：documentId=${doc.id}, ${message}`,
       );
     }
+  }
 
-    return { id, deleted: true };
+  /** 投递 MQ 清理索引；失败只告警，不回滚文档状态 */
+  private async safeUnpublish(documentId: string) {
+    try {
+      await this.pipelinePublisher.afterUnpublish(documentId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `索引清理投递失败：documentId=${documentId}, ${message}`,
+      );
+    }
   }
 
   /**

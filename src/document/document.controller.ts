@@ -13,9 +13,11 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { DocumentReviewService } from './document-review.service.js';
 import { DocumentService } from './document.service.js';
 import { CreateDocumentDto } from './dto/create-document.dto.js';
 import { QueryDocumentDto } from './dto/query-document.dto.js';
+import { QueryReviewTasksDto, ReviewDecisionDto } from './dto/review.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
 import { UploadParseDto } from './dto/upload-parse.dto.js';
 
@@ -24,10 +26,16 @@ import { UploadParseDto } from './dto/upload-parse.dto.js';
  *
  * 参数校验由 main.ts 的全局 ValidationPipe 完成：
  * whitelist + transform + forbidNonWhitelisted。
+ *
+ * 路由顺序：GET reviews/tasks 必须声明在 GET :id 之前，
+ * 否则 reviews 会被当成 :id，请求落到详情接口并返回 404。
  */
 @Controller('documents')
 export class DocumentController {
-  constructor(private readonly documentService: DocumentService) {}
+  constructor(
+    private readonly documentService: DocumentService,
+    private readonly reviewService: DocumentReviewService,
+  ) {}
 
   @Post()
   create(@Body() dto: CreateDocumentDto) {
@@ -54,23 +62,96 @@ export class DocumentController {
     return this.documentService.uploadAndCreateDocument(file, meta);
   }
 
+  /** 审核任务列表：默认只返回待办 */
+  @Get('reviews/tasks')
+  listReviewTasks(@Query() query: QueryReviewTasksDto) {
+    return this.reviewService.listTasks(query);
+  }
+
+  /** 待办数量（审核员工作台角标） */
+  @Get('reviews/tasks/pending-count')
+  pendingReviewCount() {
+    return this.reviewService.getPendingCount();
+  }
+
   @Get()
   findAll(@Query() query: QueryDocumentDto) {
     return this.documentService.findAll(query);
   }
 
-  @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.documentService.findOne(id);
-  }
-
   /**
    * 发布是幂等动作：重复发布 = 重建索引，所以用 PUT 而不是 PATCH。
    * 返回 200（Nest 默认），不是 201。
+   *
+   * 需审模式下 Draft / Published 会被转成提交审核（返回 status=3）；
+   * 免审模式下直接发布并建索引。
    */
   @Put(':id/publish')
   publish(@Param('id') id: string) {
     return this.documentService.publish(id);
+  }
+
+  /** 归档：Published → Archived，清索引 */
+  @Put(':id/archive')
+  archive(@Param('id') id: string) {
+    return this.documentService.archive(id);
+  }
+
+  /** 下架为草稿：Published → Draft，清索引 */
+  @Put(':id/save-draft')
+  saveAsDraft(@Param('id') id: string) {
+    return this.documentService.saveAsDraft(id);
+  }
+
+  /** 单独提交审核（与 PUT :id/publish 的需审分支等价） */
+  @Post(':id/reviews/submit')
+  submitReview(@Param('id') id: string) {
+    return this.reviewService.submitForReview(id);
+  }
+
+  /** 该文档当前待审记录（无则 null） */
+  @Get(':id/reviews/current')
+  getCurrentReview(@Param('id') id: string) {
+    return this.reviewService.getCurrentReview(id);
+  }
+
+  /** 该文档全部审核记录（含已通过 / 已驳回） */
+  @Get(':id/reviews/history')
+  getReviewHistory(@Param('id') id: string) {
+    return this.reviewService.getReviewHistory(id);
+  }
+
+  /** 审核通过：PendingReview → Published + 重建索引 */
+  @Post('reviews/tasks/:taskId/approve')
+  approveReview(
+    @Param('taskId') taskId: string,
+    @Body() dto: ReviewDecisionDto,
+  ) {
+    return this.reviewService.approveReview(
+      taskId,
+      dto.reviewerId,
+      dto.reviewerName,
+      dto.reviewComment,
+    );
+  }
+
+  /** 审核驳回：PendingReview → Draft，驳回意见必填 */
+  @Post('reviews/tasks/:taskId/reject')
+  rejectReview(
+    @Param('taskId') taskId: string,
+    @Body() dto: ReviewDecisionDto,
+  ) {
+    return this.reviewService.rejectReview(
+      taskId,
+      dto.reviewComment ?? '',
+      dto.reviewerId,
+      dto.reviewerName,
+    );
+  }
+
+  @Get(':id')
+  findOne(@Param('id') id: string) {
+    return this.documentService.findOne(id);
   }
 
   @Patch(':id')

@@ -73,7 +73,7 @@ export class DocumentEntity {
   @Column({ type: 'varchar', nullable: true })
   tags: string | null;
 
-  /** 状态：0 草稿 / 1 已发布 / 2 已归档 */
+  /** 状态：0 草稿 / 1 已发布 / 2 已归档 / 3 待审核 */
   @Column({ type: 'smallint', default: DocumentStatus.Draft })
   status: DocumentStatus;
 
