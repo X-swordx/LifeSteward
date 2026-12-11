@@ -24,19 +24,11 @@ export class QueryReviewTasksDto {
 
 /**
  * 审核通过 / 驳回请求体。
- * reviewerId / reviewerName 暂由前端传入；v7 接入 JWT 后改从登录用户取。
+ * v7 起审核人身份从 JWT 取，请求体只保留审核意见。
  */
 export class ReviewDecisionDto {
   /** 审核意见（驳回时必填） */
   @IsOptional()
   @IsString()
   reviewComment?: string;
-
-  @IsOptional()
-  @IsString()
-  reviewerId?: string;
-
-  @IsOptional()
-  @IsString()
-  reviewerName?: string;
 }

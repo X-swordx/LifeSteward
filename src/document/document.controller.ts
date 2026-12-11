@@ -20,9 +20,15 @@ import { QueryDocumentDto } from './dto/query-document.dto.js';
 import { QueryReviewTasksDto, ReviewDecisionDto } from './dto/review.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
 import { UploadParseDto } from './dto/upload-parse.dto.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { RoleCode } from '../common/constants/roles.js';
 
 /**
  * 文档接口层：只负责接收参数并调用 Service，不写业务逻辑。
+ *
+ * v7 起默认需要 JWT；审核相关接口还需 ROLE_REVIEWER / ROLE_ADMIN。
  *
  * 参数校验由 main.ts 的全局 ValidationPipe 完成：
  * whitelist + transform + forbidNonWhitelisted。
@@ -38,8 +44,8 @@ export class DocumentController {
   ) {}
 
   @Post()
-  create(@Body() dto: CreateDocumentDto) {
-    return this.documentService.create(dto);
+  create(@Body() dto: CreateDocumentDto, @CurrentUser() user: AuthUser) {
+    return this.documentService.create(dto, user);
   }
 
   /**
@@ -53,23 +59,26 @@ export class DocumentController {
   uploadAndParse(
     @UploadedFile() file: Express.Multer.File,
     @Body() meta: UploadParseDto,
+    @CurrentUser() user: AuthUser,
   ) {
     if (!file) {
       throw new BadRequestException(
         '请上传文件（form-data 字段名: file）',
       );
     }
-    return this.documentService.uploadAndCreateDocument(file, meta);
+    return this.documentService.uploadAndCreateDocument(file, meta, user);
   }
 
-  /** 审核任务列表：默认只返回待办 */
+  /** 审核任务列表：默认只返回待办（需审核员 / 管理员） */
   @Get('reviews/tasks')
+  @Roles(RoleCode.REVIEWER, RoleCode.ADMIN)
   listReviewTasks(@Query() query: QueryReviewTasksDto) {
     return this.reviewService.listTasks(query);
   }
 
   /** 待办数量（审核员工作台角标） */
   @Get('reviews/tasks/pending-count')
+  @Roles(RoleCode.REVIEWER, RoleCode.ADMIN)
   pendingReviewCount() {
     return this.reviewService.getPendingCount();
   }
@@ -121,31 +130,35 @@ export class DocumentController {
     return this.reviewService.getReviewHistory(id);
   }
 
-  /** 审核通过：PendingReview → Published + 重建索引 */
+  /** 审核通过：PendingReview → Published + 重建索引（需审核员 / 管理员） */
   @Post('reviews/tasks/:taskId/approve')
+  @Roles(RoleCode.REVIEWER, RoleCode.ADMIN)
   approveReview(
     @Param('taskId') taskId: string,
     @Body() dto: ReviewDecisionDto,
+    @CurrentUser() user: AuthUser,
   ) {
     return this.reviewService.approveReview(
       taskId,
-      dto.reviewerId,
-      dto.reviewerName,
+      user.userId,
+      user.realName ?? user.username,
       dto.reviewComment,
     );
   }
 
   /** 审核驳回：PendingReview → Draft，驳回意见必填 */
   @Post('reviews/tasks/:taskId/reject')
+  @Roles(RoleCode.REVIEWER, RoleCode.ADMIN)
   rejectReview(
     @Param('taskId') taskId: string,
     @Body() dto: ReviewDecisionDto,
+    @CurrentUser() user: AuthUser,
   ) {
     return this.reviewService.rejectReview(
       taskId,
       dto.reviewComment ?? '',
-      dto.reviewerId,
-      dto.reviewerName,
+      user.userId,
+      user.realName ?? user.username,
     );
   }
 
@@ -155,8 +168,12 @@ export class DocumentController {
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateDocumentDto) {
-    return this.documentService.update(id, dto);
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateDocumentDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.documentService.update(id, dto, user);
   }
 
   @Delete(':id')

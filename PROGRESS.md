@@ -13,7 +13,7 @@
 
 ## 阶段 B · 权限管得住
 
-- [ ] v7 JWT + 角色守卫
+- [~] v7 JWT + 角色守卫（任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
 - [ ] v8 用户/角色管理 + 邮件 + Redis
 - [ ] v9 RBAC 权限 + 团队
 - [ ] v10 读取/搜索/图谱接口 + ACL
@@ -41,6 +41,31 @@
 ---
 
 ## 当前任务
+
+**v7 进行中** — 任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)
+
+目标：全站默认 JWT 登录 + `@Public()` 白名单 + `@Roles()` 角色守卫；
+审核人身份改从 token 取，删除请求体里的 `reviewerId/reviewerName`。
+
+- [x] T1 依赖 / env / 用户角色表与种子 / 实体 / AppModule
+- [x] T2 UserService（登录校验 / 注册 / 角色查询）
+- [x] T3 Auth 模块（双 token / JwtStrategy / 全局守卫 / 装饰器）
+- [x] T4 文档接口接入 `@CurrentUser` 与 `@Roles`
+- [x] T5 单元测试（新增 user / auth / 双守卫 4 个 spec，既有测试适配；15 文件 / 109 tests）
+- [x] T6 build / lint / test（build 通过；lint 仅 5 条既有告警）
+- [x] T7 E2E（登录 / 注册 / 刷新 / 401 / 403 / 审核全流程 / 免审模式 / 索引一致性 / v6 回归全部通过；ES / Neo4j / MQ 归零）
+- [ ] T8 清理 + PROGRESS + 画布（测试数据 / 临时脚本 / 测试进程已清理；commit / tag 等用户确认「v7 完成了」后执行）
+
+v7 规划要点：
+
+- 守卫顺序：`JwtAuthGuard`（APP_GUARD #1）→ `RolesGuard`（APP_GUARD #2）；
+- 公开接口：`GET /`、`POST /auth/login`、`/auth/register`、`/auth/refresh`；
+- 预置账号：admin / reviewer / user，密码均 `123456`；
+- 新用户注册默认 `ROLE_USER`；
+- 审核接口（tasks / pending-count / approve / reject）限
+  `ROLE_REVIEWER | ROLE_ADMIN`；
+- access token 2h、refresh token 7d；refresh 只接受 `type=refresh`；
+- 已有 PG 数据卷需手动执行新增建表 SQL（`init.sql` 不会自动重跑）。
 
 **v6 已完成** ✅ — 任务卡：
 [docs/v6-review-workflow.md](docs/v6-review-workflow.md)（commit 7df38c2 · tag learn-v6）

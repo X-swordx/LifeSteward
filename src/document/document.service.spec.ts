@@ -11,6 +11,7 @@ import type { FileParserService } from './parser/file-parser.service.js';
 import type { DocumentContentDocument } from './schemas/document-content.schema.js';
 import type { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
 import type { RustfsService } from '../storage/rustfs.service.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 
 function createService(approvalConfig?: string) {
   const em = {
@@ -167,6 +168,70 @@ describe('DocumentService 创建', () => {
     ).rejects.toThrow('pg down');
 
     expect(contentModel.deleteOne).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DocumentService 操作人默认填充（v7 JWT）', () => {
+  const actor = {
+    userId: '10001',
+    username: 'admin',
+    realName: '管理员',
+    email: null,
+    avatar: null,
+    roles: ['ROLE_ADMIN'],
+  } as AuthUser;
+
+  it('创建：请求体缺省 authorId / createBy 时用 JWT 用户填充', async () => {
+    const { service, em } = createService();
+
+    await service.create(
+      { title: '标题', content: '正文' } as CreateDocumentDto,
+      actor,
+    );
+
+    const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.authorId).toBe('10001');
+    expect(payload.createBy).toBe('10001');
+    expect(payload.updateBy).toBe('10001');
+  });
+
+  it('创建：请求体显式作者字段优先', async () => {
+    const { service, em } = createService();
+
+    await service.create(
+      {
+        title: '标题',
+        content: '正文',
+        authorId: '20001',
+        createBy: '20002',
+      } as CreateDocumentDto,
+      actor,
+    );
+
+    const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.authorId).toBe('20001');
+    expect(payload.createBy).toBe('20002');
+    expect(payload.updateBy).toBe('20002');
+  });
+
+  it('更新：未传 updateBy 时用 JWT 用户，显式值优先', async () => {
+    const { service, em } = createService();
+
+    em.findOne.mockResolvedValueOnce(makeDoc());
+    const result = await service.update(
+      'doc-1',
+      { title: '新标题' } as UpdateDocumentDto,
+      actor,
+    );
+    expect(result.updateBy).toBe('10001');
+
+    em.findOne.mockResolvedValueOnce(makeDoc());
+    const explicit = await service.update(
+      'doc-1',
+      { updateBy: '20001' } as UpdateDocumentDto,
+      actor,
+    );
+    expect(explicit.updateBy).toBe('20001');
   });
 });
 

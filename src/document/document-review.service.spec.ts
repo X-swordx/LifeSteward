@@ -205,6 +205,8 @@ describe('DocumentReviewService', () => {
     );
 
     expect(review.reviewResult).toBe(ReviewResult.Rejected);
+    expect(review.reviewerId).toBe('20001');
+    expect(review.reviewerName).toBe('审核员张三');
     expect(review.reviewComment).toBe('内容不完整');
     expect(review.reviewedAt).toBeInstanceOf(Date);
     expect(result.status).toBe(DocumentStatus.Draft);
