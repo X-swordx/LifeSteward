@@ -13,7 +13,7 @@
 
 ## 阶段 B · 权限管得住
 
-- [~] v7 JWT + 角色守卫（任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
+- [x] v7 JWT + 角色守卫（commit 1c7565f · tag learn-v7；任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
 - [ ] v8 用户/角色管理 + 邮件 + Redis
 - [ ] v9 RBAC 权限 + 团队
 - [ ] v10 读取/搜索/图谱接口 + ACL
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v7 进行中** — 任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)
+**v7 已完成** ✅ — 任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)（commit 1c7565f · tag learn-v7）
 
 目标：全站默认 JWT 登录 + `@Public()` 白名单 + `@Roles()` 角色守卫；
 审核人身份改从 token 取，删除请求体里的 `reviewerId/reviewerName`。
@@ -54,7 +54,7 @@
 - [x] T5 单元测试（新增 user / auth / 双守卫 4 个 spec，既有测试适配；15 文件 / 109 tests）
 - [x] T6 build / lint / test（build 通过；lint 仅 5 条既有告警）
 - [x] T7 E2E（登录 / 注册 / 刷新 / 401 / 403 / 审核全流程 / 免审模式 / 索引一致性 / v6 回归全部通过；ES / Neo4j / MQ 归零）
-- [ ] T8 清理 + PROGRESS + 画布（测试数据 / 临时脚本 / 测试进程已清理；commit / tag 等用户确认「v7 完成了」后执行）
+- [x] T8 清理 + PROGRESS + 画布（测试数据 / 临时脚本 / 测试进程已清理；commit 1c7565f / tag learn-v7）
 
 v7 规划要点：
 
@@ -66,6 +66,25 @@ v7 规划要点：
   `ROLE_REVIEWER | ROLE_ADMIN`；
 - access token 2h、refresh token 7d；refresh 只接受 `type=refresh`；
 - 已有 PG 数据卷需手动执行新增建表 SQL（`init.sql` 不会自动重跑）。
+
+v7 E2E 验收（2026-12-11，全部通过）：
+
+- §8.2–8.4 认证与权限：登录 / 注册 / refresh / 篡改 token / 错误密码 /
+  不存在用户；user 调审核接口 403、reviewer/admin 200、无 token 401
+  （JWT 先于 Roles）；access 2h、refresh 7d，refresh 只接受 `type=refresh`。
+- §8.5 文档写入登录态：`POST /documents` / `PATCH` / 上传自动填充
+  `authorId` / `createBy` / `updateBy`；body 显式传值优先。
+- §8.6 审核全流程：发布 → status=3 → 待办 → approve → status=1 +
+  `publishTime`；reject → status=0、空驳回意见 400；审核历史
+  `reviewer_id` / `reviewer_name` 来自 JWT；body 传 reviewer 字段 → 400
+  （forbidNonWhitelisted）。
+- §8.7 v6 回归：`kh_document` / `kh_chunk` 发布后出现、删除后归零；
+  RAG / Search / KG 日志与 MQ 消费确认；免审模式
+  （`DOCUMENT_REQUIRE_APPROVAL=false`）publish 直接 status=1、不进待办、
+  索引正常。
+- §8.8 清理：测试文档 / 审核行 / `zhangsan` 用户及关联清理；ES 两索引
+  count=0、Neo4j 测试节点 0、三队列 `0/0/0`；临时脚本删除；`.env` 未读写。
+- 收尾：v7 代码已 `commit 1c7565f` + `tag learn-v7`；推送仍按用户决定暂缓。
 
 **v6 已完成** ✅ — 任务卡：
 [docs/v6-review-workflow.md](docs/v6-review-workflow.md)（commit 7df38c2 · tag learn-v6）
@@ -287,6 +306,10 @@ T1–T8 全部实现并通过验收，未 push 远端。
 
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
+
+**v7 JWT 认证 + 角色守卫** 已完成并通过 E2E 验收（2026-12-11）：
+`commit 1c7565f` + `tag learn-v7`；推送仍按用户决定暂缓。任务卡：
+[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)。
 
 **v6 审核/发布状态机** 已完成并通过 E2E 验收（2026-12-09）：
 `commit 7df38c2` + `tag learn-v6`；推送仍按用户决定暂缓。任务卡：
