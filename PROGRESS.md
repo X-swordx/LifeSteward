@@ -14,7 +14,7 @@
 ## 阶段 B · 权限管得住
 
 - [x] v7 JWT + 角色守卫（commit 1c7565f · tag learn-v7；任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
-- [~] v8 用户/角色管理 + 邮件 + Redis（任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)）
+- [x] v8 用户/角色管理 + 邮件 + Redis（commit 76fb896 · tag learn-v8；任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)）
 - [ ] v9 RBAC 权限 + 团队
 - [ ] v10 读取/搜索/图谱接口 + ACL
 
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v8 进行中** 🚧 — 任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)
+**v8 已完成** ✅ — 任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)（commit 76fb896 · tag learn-v8）
 
 目标：用户 / 角色管理 + 邮箱激活 + 邮箱验证码重置密码；首次引入 Redis 与 SMTP。
 
@@ -53,7 +53,7 @@
 - [x] T5 单元测试（user/role/email-activation/password-reset/auth 五组，150 条全绿）
 - [x] T6 build / lint / test（全绿；lint 仅剩 v8 之前已有的 5 条 document.service 告警）
 - [x] T7 E2E（RBAC / CRUD / 激活 / 重置 / v7 回归；116 项断言全通过，mock SMTP 捕获 token/验证码，ES 双索引就绪并随删除清理）
-- [x] T8 清理 + PROGRESS + 画布（测试用户/回归文档/Redis/临时脚本已清，3100/2525 已释放，队列与索引归零；画布：v8 区块已按 v7 版式重建（标题 / 副标题 / 四段流程 + 三条箭头 / 规则栏 / 凭证框 / T1–T8 / E2E / 页脚），旧紧凑摘要卡删除，渲染 107 个文本 0 溢出，推送 v136 后重拉 v137 验证；等「v8 完成了」再 commit/tag）
+- [x] T8 清理 + PROGRESS + 画布（测试用户/回归文档/Redis/临时脚本已清，3100/2525 已释放，队列与索引归零；画布：v8 区块已按 v7 版式重建（标题 / 副标题 / 四段流程 + 三条箭头 / 规则栏 / 凭证框 / T1–T8 / E2E / 页脚），旧紧凑摘要卡删除，渲染 107 个文本 0 溢出，推送 v136 后重拉 v137 验证；commit 76fb896 / tag learn-v8）
 
 v8 规划要点：
 
@@ -331,6 +331,10 @@ T1–T8 全部实现并通过验收，未 push 远端。
 
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
+
+**v8 用户/角色管理 + 邮箱激活 + 重置密码** 已完成并通过 E2E 验收（2026-12-13）：
+`commit 76fb896` + `tag learn-v8`；推送仍按用户决定暂缓。任务卡：
+[docs/v8-user-role-management.md](docs/v8-user-role-management.md)。
 
 **v7 JWT 认证 + 角色守卫** 已完成并通过 E2E 验收（2026-12-11）：
 `commit 1c7565f` + `tag learn-v7`；推送仍按用户决定暂缓。任务卡：
