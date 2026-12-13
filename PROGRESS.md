@@ -14,7 +14,7 @@
 ## 阶段 B · 权限管得住
 
 - [x] v7 JWT + 角色守卫（commit 1c7565f · tag learn-v7；任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
-- [ ] v8 用户/角色管理 + 邮件 + Redis
+- [~] v8 用户/角色管理 + 邮件 + Redis（任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)）
 - [ ] v9 RBAC 权限 + 团队
 - [ ] v10 读取/搜索/图谱接口 + ACL
 
@@ -41,6 +41,31 @@
 ---
 
 ## 当前任务
+
+**v8 进行中** 🚧 — 任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)
+
+目标：用户 / 角色管理 + 邮箱激活 + 邮箱验证码重置密码；首次引入 Redis 与 SMTP。
+
+- [x] T1 依赖 / docker Redis / env / `email_verified` 列与实体 / RedisModule / MailerModule（依赖已装，Redis PONG，列已迁移，build 通过）
+- [x] T2 用户 DTO/VO + UserService 扩展 + UserController（8 个 DTO/VO + 全量服务方法 + 路由顺序已保证，build 通过）
+- [x] T3 RoleService / RoleController / UserModule 拆分（类级 ADMIN 守卫、关联用户删除保护、AuthModule 改为 import UserModule，build 通过）
+- [x] T4 Email / EmailActivation / PasswordReset + Auth 接入（注册开关/激活/发送验证码 60s 冷却/重置/登出，build 通过）
+- [x] T5 单元测试（user/role/email-activation/password-reset/auth 五组，150 条全绿）
+- [x] T6 build / lint / test（全绿；lint 仅剩 v8 之前已有的 5 条 document.service 告警）
+- [x] T7 E2E（RBAC / CRUD / 激活 / 重置 / v7 回归；116 项断言全通过，mock SMTP 捕获 token/验证码，ES 双索引就绪并随删除清理）
+- [x] T8 清理 + PROGRESS + 画布（测试用户/回归文档/Redis/临时脚本已清，3100/2525 已释放，队列与索引归零；画布：v8 区块已按 v7 版式重建（标题 / 副标题 / 四段流程 + 三条箭头 / 规则栏 / 凭证框 / T1–T8 / E2E / 页脚），旧紧凑摘要卡删除，渲染 107 个文本 0 溢出，推送 v136 后重拉 v137 验证；等「v8 完成了」再 commit/tag）
+
+v8 规划要点：
+
+- 用户接口：本人 `me` / `me/stats` / `password/change`；管理端分页、
+  CRUD、角色全量替换、管理员重置密码，全部 `@Roles(ROLE_ADMIN)`；
+- 角色接口：`/roles/*` 全部 ADMIN；有关联用户的角色禁止删除；
+- 邮箱验证：`REQUIRE_EMAIL_VERIFICATION=true` 时注册 → status=0 /
+  email_verified=0 → 邮件 token（Redis 24h）→ 激活后才能登录；
+- 密码重置：邮箱验证码（Redis 10min TTL + 60s 冷却），成功后删除验证码；
+- 激活用双 key（token→user / user→token），重发作废旧 token；
+- 一次性凭证不落库，Redis key 过期自动清理；
+- 已有 PG 数据卷需手动 `ALTER TABLE kh_user ADD COLUMN email_verified ...`。
 
 **v7 已完成** ✅ — 任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)（commit 1c7565f · tag learn-v7）
 

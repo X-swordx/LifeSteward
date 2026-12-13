@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { MailerModule } from '@nestjs-modules/mailer';
 import { MongooseModule } from '@nestjs/mongoose';
 import { createObserveModule } from '@nestjs/observe';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -9,6 +10,7 @@ import { DocumentReviewEntity } from './document/entities/document-review.entity
 import { DocumentEntity } from './document/entities/document.entity.js';
 import { DocumentModule } from './document/document.module.js'
 import { AuthModule } from './auth/auth.module.js';
+import { RedisModule } from './redis/redis.module.js';
 import { UserEntity } from './user/entities/user.entity.js';
 import { RoleEntity } from './user/entities/role.entity.js';
 import { UserRoleEntity } from './user/entities/user-role.entity.js';
@@ -21,6 +23,26 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   imports: [
     // isGlobal: true 后，其他模块不用重复 import 就能注入 ConfigService。
     ConfigModule.forRoot({ isGlobal: true }),
+    // v8：Redis（激活 token / 重置验证码）。@Global 模块，其他模块直接注入 RedisService。
+    RedisModule,
+    // v8：SMTP 发信。MailerCoreModule 全局导出 MailerService；transport 懒连接。
+    MailerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        transport: {
+          host: config.get<string>('MAIL_HOST'),
+          port: Number(config.get<string>('MAIL_PORT', '587')),
+          secure: config.get<string>('MAIL_SECURE') === 'true',
+          auth: {
+            user: config.get<string>('MAIL_USER'),
+            pass: config.get<string>('MAIL_PASS'),
+          },
+        },
+        defaults: {
+          from: config.get<string>('MAIL_FROM'),
+        },
+      }),
+    }),
     // Distributed tracing, auto-correlated logs, request/job metrics, error
     // telemetry, alarms, and more — out of the box. Sign up at https://observe.nestjs.com,
     // then run `npx @nestjs/observe link` to write your key pair into .env.

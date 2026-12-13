@@ -1,6 +1,10 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
 import { LoginDto, RefreshTokenDto, RegisterDto } from './dto/auth.dto.js';
+import {
+  ResetPasswordByEmailDto,
+  SendResetCodeDto,
+} from '../user/dto/extra.dto.js';
 import { Public } from './decorators/public.decorator.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import type { AuthUser } from './auth-user.interface.js';
@@ -29,6 +33,24 @@ export class AuthController {
     return this.authService.refresh(dto.refreshToken);
   }
 
+  @Public()
+  @Get('verify-email')
+  verifyEmail(@Query('token') token: string) {
+    return this.authService.verifyEmail(token);
+  }
+
+  @Public()
+  @Post('password/reset/send-code')
+  sendResetCode(@Body() dto: SendResetCodeDto) {
+    return this.authService.sendResetCode(dto);
+  }
+
+  @Public()
+  @Post('password/reset')
+  resetPassword(@Body() dto: ResetPasswordByEmailDto) {
+    return this.authService.resetPasswordByEmail(dto);
+  }
+
   @Get('me')
   me(@CurrentUser() user: AuthUser) {
     return this.authService.getMe(user.userId);
@@ -38,5 +60,11 @@ export class AuthController {
   @Roles(RoleCode.ADMIN, RoleCode.REVIEWER)
   getReviewerIds() {
     return this.authService.getReviewerIds();
+  }
+
+  /** 无状态 JWT：客户端丢弃 token 即可 */
+  @Post('logout')
+  logout() {
+    return { message: '已退出登录' };
   }
 }
