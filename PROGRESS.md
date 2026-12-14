@@ -15,7 +15,7 @@
 
 - [x] v7 JWT + 角色守卫（commit 1c7565f · tag learn-v7；任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
 - [x] v8 用户/角色管理 + 邮件 + Redis（commit 76fb896 · tag learn-v8；任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)）
-- [~] v9 RBAC 权限 + 团队（任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)）
+- [x] v9 RBAC 权限 + 团队（commit 70ae0ad · tag learn-v9；任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)）
 - [ ] v10 读取/搜索/图谱接口 + ACL
 
 ## 阶段 C · RAG 与对话
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v9 进行中** 🚧 — 任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)
+**v9 已完成** ✅ — 任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)（commit 70ae0ad · tag learn-v9）
 
 目标：RBAC 权限点（菜单 / 按钮 / 接口）+ 角色绑权限 + 用户直接绑权限 +
 团队树 / 成员；登录态携带合并后的 `permissions`，权限变更下一次请求生效。
@@ -54,7 +54,7 @@
 - [x] T5 单元测试（183 条全绿：权限服务 17、团队服务 11、守卫与 auth 改造）
 - [x] T6 build / lint / test（全绿；lint 仅剩 v8 之前已有的 5 条 document.service 告警）
 - [x] T7 E2E（权限 / 授权 / 团队 / RBAC 矩阵 / v7+v8 回归；77 项断言全通过，admin 18 / reviewer 2 / user 6）
-- [x] T8 清理 + PROGRESS + 画布（E2E 权限/团队数据已清，DB 回到 17 权限 / 2 团队基线；画布 v9 区块按 v7/v8 版式重建，121 个文本 0 溢出，推送 v141 后重拉 v142 验证 25 个 v9 元素；等「v9 完成了」再 commit/tag）
+- [x] T8 清理 + PROGRESS + 画布（E2E 权限/团队数据已清，DB 回到 17 权限 / 2 团队基线；画布 v9 区块按 v7/v8 版式重建，121 个文本 0 溢出，推送 v141 后重拉 v142 验证 25 个 v9 元素；完成后更新顶部路线图与 v9 状态，推送 v147 重拉验证；commit 70ae0ad / tag learn-v9）
 
 v9 规划要点：
 
@@ -358,6 +358,10 @@ T1–T8 全部实现并通过验收，未 push 远端。
 
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
+
+**v9 RBAC 权限 + 团队** 已完成并通过 E2E 验收（2026-12-14）：
+`commit 70ae0ad` + `tag learn-v9`；推送仍按用户决定暂缓。任务卡：
+[docs/v9-rbac-team.md](docs/v9-rbac-team.md)。
 
 **v8 用户/角色管理 + 邮箱激活 + 重置密码** 已完成并通过 E2E 验收（2026-12-13）：
 `commit 76fb896` + `tag learn-v8`；推送仍按用户决定暂缓。任务卡：
