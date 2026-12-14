@@ -179,6 +179,7 @@ describe('DocumentService 操作人默认填充（v7 JWT）', () => {
     email: null,
     avatar: null,
     roles: ['ROLE_ADMIN'],
+    permissions: [],
   } as AuthUser;
 
   it('创建：请求体缺省 authorId / createBy 时用 JWT 用户填充', async () => {

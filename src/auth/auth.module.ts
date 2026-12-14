@@ -12,6 +12,7 @@ import { PasswordResetService } from './password-reset.service.js';
 import { JwtStrategy } from './jwt.strategy.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { RolesGuard } from './roles.guard.js';
+import { PermissionsGuard } from './permissions.guard.js';
 import { UserModule } from '../user/user.module.js';
 
 @Module({
@@ -35,7 +36,7 @@ import { UserModule } from '../user/user.module.js';
     EmailActivationService,
     PasswordResetService,
     JwtStrategy,
-    // 注册顺序即执行顺序：先验身份，再校验角色。
+    // 注册顺序即执行顺序：先验身份，再校验角色，最后校验权限码。
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
@@ -43,6 +44,10 @@ import { UserModule } from '../user/user.module.js';
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: PermissionsGuard,
     },
   ],
   exports: [AuthService, UserModule],

@@ -14,6 +14,12 @@ import { RedisModule } from './redis/redis.module.js';
 import { UserEntity } from './user/entities/user.entity.js';
 import { RoleEntity } from './user/entities/role.entity.js';
 import { UserRoleEntity } from './user/entities/user-role.entity.js';
+import { PermissionEntity } from './user/entities/permission.entity.js';
+import { RolePermissionEntity } from './user/entities/role-permission.entity.js';
+import { UserPermissionEntity } from './user/entities/user-permission.entity.js';
+import { TeamEntity } from './team/entities/team.entity.js';
+import { TeamMemberEntity } from './team/entities/team-member.entity.js';
+import { TeamModule } from './team/team.module.js';
 import { MqModule } from './mq/mq.module.js';
 import { StorageModule } from './storage/storage.module.js';
 
@@ -66,6 +72,11 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
           UserEntity,
           RoleEntity,
           UserRoleEntity,
+          PermissionEntity,
+          RolePermissionEntity,
+          UserPermissionEntity,
+          TeamEntity,
+          TeamMemberEntity,
         ],
         // 表结构由 init-scripts/postgresql/init.sql 管理，禁止 TypeORM 自动改表。
         synchronize: false,
@@ -82,6 +93,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     }),
     DocumentModule,
     AuthModule,
+    TeamModule,
     MqModule,
     StorageModule
   ],

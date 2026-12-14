@@ -11,12 +11,15 @@ import {
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator.js';
 import { RoleCode } from '../common/constants/roles.js';
 import { UserService } from './user.service.js';
+import { PermissionService } from './permission.service.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { QueryUserDto } from './dto/query-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { AssignRolesDto } from './dto/assign-roles.dto.js';
+import { AssignPermissionIdsDto } from './dto/permission.dto.js';
 import { UpdateProfileDto } from './dto/profile.dto.js';
 import {
   ChangePasswordDto,
@@ -26,7 +29,10 @@ import { UserVO } from './vo/user.vo.js';
 
 @Controller('users')
 export class UserController {
-  constructor(private readonly userService: UserService) {}
+  constructor(
+    private readonly userService: UserService,
+    private readonly permissionService: PermissionService,
+  ) {}
 
   // 注意：静态路由必须声明在 :id 之前，否则 /users/me 会被 /users/:id 吞掉
 
@@ -114,6 +120,7 @@ export class UserController {
 
   @Put(':id/roles')
   @Roles(RoleCode.ADMIN)
+  @RequirePermission('system:user')
   async assignRoles(
     @Param('id') id: string,
     @Body() dto: AssignRolesDto,
@@ -122,5 +129,38 @@ export class UserController {
       userId: id,
       roleCodes: await this.userService.replaceRoles(id, dto.roleCodes),
     };
+  }
+
+  @Get(':id/permissions')
+  @Roles(RoleCode.ADMIN)
+  @RequirePermission('system:user')
+  async getUserPermissions(
+    @Param('id') id: string,
+  ): Promise<{
+    userId: string;
+    permissionCodes: string[];
+    directPermissionIds: string[];
+  }> {
+    await this.userService.findByIdOrThrow(id);
+    const permissionCodes =
+      await this.permissionService.getUserPermissionCodes(id);
+    const directPermissionIds =
+      await this.permissionService.getUserDirectPermissionIds(id);
+    return { userId: id, permissionCodes, directPermissionIds };
+  }
+
+  @Put(':id/permissions')
+  @Roles(RoleCode.ADMIN)
+  @RequirePermission('system:user')
+  async assignUserPermissions(
+    @Param('id') id: string,
+    @Body() dto: AssignPermissionIdsDto,
+  ): Promise<{ userId: string; permissionIds: string[] }> {
+    await this.userService.findByIdOrThrow(id);
+    const permissionIds = await this.permissionService.assignUserPermissions(
+      id,
+      dto,
+    );
+    return { userId: id, permissionIds };
   }
 }

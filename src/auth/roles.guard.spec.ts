@@ -3,12 +3,19 @@ import type { Reflector } from '@nestjs/core';
 import { describe, expect, it, vi } from 'vitest';
 import { RoleCode } from '../common/constants/roles.js';
 import type { AuthUser } from './auth-user.interface.js';
+import { IS_PUBLIC_KEY } from './decorators/public.decorator.js';
 import { ROLES_KEY } from './decorators/roles.decorator.js';
 import { RolesGuard } from './roles.guard.js';
 
-function createGuard(requiredRoles?: string[], user?: Partial<AuthUser>) {
+function createGuard(
+  requiredRoles?: string[],
+  user?: Partial<AuthUser>,
+  isPublic = false,
+) {
   const reflector = {
-    getAllAndOverride: vi.fn(() => requiredRoles),
+    getAllAndOverride: vi.fn((key: string) =>
+      key === IS_PUBLIC_KEY ? isPublic : requiredRoles,
+    ),
   };
   const guard = new RolesGuard(reflector as unknown as Reflector);
 
@@ -22,6 +29,12 @@ function createGuard(requiredRoles?: string[], user?: Partial<AuthUser>) {
 }
 
 describe('RolesGuard', () => {
+  it('@Public：类级 @Roles 存在时也放行，匿名可访问', () => {
+    const { guard, context } = createGuard([RoleCode.ADMIN], undefined, true);
+
+    expect(guard.canActivate(context)).toBe(true);
+  });
+
   it('未标注 @Roles 的接口：只要求已登录，直接放行', () => {
     const { guard, context } = createGuard(undefined);
 

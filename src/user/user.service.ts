@@ -20,6 +20,7 @@ import { QueryUserDto } from './dto/query-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UpdateProfileDto } from './dto/profile.dto.js';
 import { UserVO } from './vo/user.vo.js';
+import { PermissionService } from './permission.service.js';
 
 @Injectable()
 export class UserService {
@@ -32,6 +33,7 @@ export class UserService {
     private readonly userRoleRepo: Repository<UserRoleEntity>,
     @InjectRepository(DocumentEntity)
     private readonly documentRepo: Repository<DocumentEntity>,
+    private readonly permissionService: PermissionService,
   ) {}
 
   async findByUsername(username: string): Promise<UserEntity | null> {
@@ -67,7 +69,11 @@ export class UserService {
     return rows.map((r) => r.roleCode);
   }
 
-  toAuthUser(user: UserEntity, roles: string[]): AuthUser {
+  toAuthUser(
+    user: UserEntity,
+    roles: string[],
+    permissions: string[],
+  ): AuthUser {
     return {
       userId: user.id,
       username: user.username,
@@ -75,6 +81,7 @@ export class UserService {
       email: user.email,
       avatar: user.avatar,
       roles,
+      permissions,
     };
   }
 
@@ -99,7 +106,11 @@ export class UserService {
       throw new UnauthorizedException('账户已禁用');
     }
     const roles = await this.getRoleCodes(userId);
-    return this.toAuthUser(user, roles);
+    // 权限码不进 JWT：每次用请求内的 userId 实时重算，
+    // 管理员改完角色/权限后，下一次请求立即生效。
+    const permissions =
+      await this.permissionService.getUserPermissionCodes(userId);
+    return this.toAuthUser(user, roles, permissions);
   }
 
   async validateCredentials(
@@ -121,7 +132,9 @@ export class UserService {
       throw new UnauthorizedException('用户名或密码错误');
     }
     const roles = await this.getRoleCodes(user.id);
-    return this.toAuthUser(user, roles);
+    const permissions =
+      await this.permissionService.getUserPermissionCodes(user.id);
+    return this.toAuthUser(user, roles, permissions);
   }
 
   async register(input: {
