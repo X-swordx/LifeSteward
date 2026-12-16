@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -22,6 +23,8 @@ import {
   DocumentContent,
   DocumentContentDocument,
 } from './schemas/document-content.schema.js';
+import { canWriteDocument } from './document-access.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 
 /**
  * 文档发布审核服务
@@ -56,8 +59,14 @@ export class DocumentReviewService {
    * 提交审核：Draft / Published → PendingReview
    * 若来自 Published，先清索引（审核期间不可检索）
    */
-  async submitForReview(documentId: string): Promise<DocumentEntity> {
+  async submitForReview(
+    documentId: string,
+    actor?: AuthUser,
+  ): Promise<DocumentEntity> {
     const doc = await this.findDocumentOrThrow(documentId);
+    if (actor && !canWriteDocument(doc, actor)) {
+      throw new ForbiddenException('无权提交该文档审核');
+    }
 
     if (!canSubmitReview(doc.status)) {
       throw new BadRequestException('只有草稿或已发布状态的文档才能提交审核');
@@ -84,6 +93,7 @@ export class DocumentReviewService {
     await this.em.save(review);
 
     doc.status = DocumentStatus.PendingReview;
+    if (actor?.userId) doc.updateBy = actor.userId;
     const saved = await this.em.save(doc);
 
     if (beforeStatus === DocumentStatus.Published) {
@@ -118,8 +128,7 @@ export class DocumentReviewService {
     doc.publishTime = new Date();
     const saved = await this.em.save(doc);
 
-    const content = await this.loadContent(doc.contentId);
-    await this.safePublish(saved, content);
+    await this.safePublish(saved);
 
     this.logger.log(`审核通过：reviewId=${reviewId}, documentId=${doc.id}`);
     return saved;
@@ -227,17 +236,10 @@ export class DocumentReviewService {
   }
 
   /** 读取 Mongo 正文；正文缺失时回退空串（下游管道会跳过空正文） */
-  private async loadContent(contentId: string): Promise<string> {
-    const contentDoc = await this.contentModel
-      .findOne({ _id: contentId, deleted: false })
-      .lean();
-    return contentDoc?.content ?? '';
-  }
-
   /** 审核通过后重建索引；MQ 失败只告警，不回滚文档状态 */
-  private async safePublish(doc: DocumentEntity, content: string) {
+  private async safePublish(doc: DocumentEntity) {
     try {
-      await this.pipelinePublisher.afterPublish(doc, content);
+      await this.pipelinePublisher.afterPublish(doc);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(

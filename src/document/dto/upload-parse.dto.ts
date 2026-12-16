@@ -20,11 +20,6 @@ export class UploadParseDto {
   @IsString()
   teamId?: string;
 
-  /** 作者 ID（BIGINT 的字符串形式） */
-  @IsOptional()
-  @IsString()
-  authorId?: string;
-
   /** 标签，逗号分隔 */
   @IsOptional()
   @IsString()
@@ -34,11 +29,6 @@ export class UploadParseDto {
   @IsOptional()
   @IsString()
   remark?: string;
-
-  /** 创建人 ID（BIGINT 的字符串形式） */
-  @IsOptional()
-  @IsString()
-  createBy?: string;
 
   /**
    * multipart 字段都是字符串，这里先转成真布尔再校验。

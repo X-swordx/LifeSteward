@@ -16,7 +16,7 @@
 - [x] v7 JWT + 角色守卫（commit 1c7565f · tag learn-v7；任务卡：[docs/v7-jwt-auth.md](docs/v7-jwt-auth.md)）
 - [x] v8 用户/角色管理 + 邮件 + Redis（commit 76fb896 · tag learn-v8；任务卡：[docs/v8-user-role-management.md](docs/v8-user-role-management.md)）
 - [x] v9 RBAC 权限 + 团队（commit 70ae0ad · tag learn-v9；任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)）
-- [ ] v10 读取/搜索/图谱接口 + ACL
+- [~] v10 读取/搜索/图谱接口 + ACL（任务卡：[docs/v10-read-search-acl.md](docs/v10-read-search-acl.md)）
 
 ## 阶段 C · RAG 与对话
 
@@ -41,6 +41,34 @@
 ---
 
 ## 当前任务
+
+**v10 进行中** 🚧 — 任务卡：[docs/v10-read-search-acl.md](docs/v10-read-search-acl.md)
+
+目标：把 v9 的「功能权限」补成「数据权限」——文档列表 / 详情 / 写归属按
+「管理员 ∪ 作者 ∪ 公开已发布 ∪ 团队已发布」判断；新增 ES 全文搜索与
+Neo4j 图谱读取接口，两者复用同一套 ACL；已发布文档改可见性后同步三套索引。
+
+- [x] T1 权限码 / 种子 / 控制器注解 / DTO 去身份字段（`PermissionCode` 六码、admin + search、USER edit/delete、REVIEWER search；文档接口 16 处权限码；authorId/createBy/updateBy 已从 DTO 移除，build 通过）
+- [x] T2 `AuthUser.teamIds` / `listAccessibleTeamIds` / `document-access.ts`（成员 ∪ 负责人、去重、软删过滤；build 通过，user/auth 43 项测试通过）
+- [x] T3 文档读 ACL / 写归属 / 403 语义（列表 SQL 过滤、详情 403、作者或 admin 可写；publish/archive/save-draft/remove/submit-review 均带 actor，build 通过）
+- [x] T4 Search 模块 / 全文回查 / ES ACL / IK 回退（消息只带 ID、消费侧回查 PG+Mongo 全文、title^3 summary^2 content、highlight、无插件回退 standard；ES 镜像已装 analysis-ik 并验证插件列表，build 通过）
+- [x] T5 Graph 读接口 / Neo4j ACL / 三套可见性同步（`/graph/nodes|edges|search` 类级 search 权限；实体经可见文档 `EXISTS` 过滤、边两端都可见才返回；ES 文档 / kh_chunk / Neo4j 文档节点三处 `updateVisibility`，PATCH 已发布文档改 isPublic/teamId 即增量生效；build 通过）
+- [x] T6 单元测试（232 条全绿，v9 基线 183 + 新增 49：document-access 纯函数矩阵、DocumentService 读 / 写 ACL 与可见性同步、review submit actor、user teamIds、team `listAccessibleTeamIds`、searchIndex 查询组装 / 可见性、orchestrator 全文回查、publisher 消息瘦身、graph 不可用降级）
+- [x] T7 build / lint / test（build 通过；lint 仅剩 v8 前已有的 5 条 document.service warning；24 个测试文件 / 232 条全绿）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（Node ESM 脚本 138 项断言全通过：登录/权限矩阵 13、文档创建 1、文档列表+详情 4 账号 × 5 文档 = 44、写归属/审核归属 8、索引等待 2、搜索 ACL 21、图谱 ACL 21、可见性变更实时生效 13、权限实时生效 + v7–v9 回归 15；测试数据已清理，DB 回到 11 绑定 / 17 权限 / 2 团队 / 3 成员 / 3 活跃用户基线，Mongo / ES / Neo4j 对应数据归零；临时脚本与 3100 服务已清；画布更新 6 个 v10 文本并推送 v156 重拉验证；等「v10 完成了」再 commit/tag）
+
+v10 规划要点：
+
+- ACL 规则单一来源 `document-access.ts`，SQL / ES `bool.filter` / Neo4j
+  `EXISTS` 三处翻译同一套判定；
+- admin / reviewer 读侧 unrestricted（审核需要全量），写侧仍只允许
+  admin 或作者；
+- README 参考提交 `7744dad v10` 没有读 ACL；本版合并后端 v15 的
+  `document-access.ts`，并把写归属校验提前到本版；
+- Search 消息只带 `documentId`，消费侧从 PG + Mongo 拉全文，不再截断 1000 字；
+- ES 镜像装 IK（`elasticsearch/Dockerfile`），代码检测插件，缺失时回退
+  standard analyzer；
+- `/graph/overview` 留给 v12，本版只做 `nodes / edges / search`。
 
 **v9 已完成** ✅ — 任务卡：[docs/v9-rbac-team.md](docs/v9-rbac-team.md)（commit 70ae0ad · tag learn-v9）
 

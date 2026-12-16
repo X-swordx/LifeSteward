@@ -1,5 +1,15 @@
 import { RoleCode } from './roles.js';
 
+/** 运行时校验用的权限编码（必须与 kh_permission.permission_code 逐字一致） */
+export const PermissionCode = {
+  documentList: 'document:list',
+  documentCreate: 'document:create',
+  documentEdit: 'document:edit',
+  documentDelete: 'document:delete',
+  documentReview: 'document:review',
+  search: 'search',
+} as const;
+
 /**
  * 管理员自动拥有的操作权限：不依赖 kh_permission 表，
  * 即使权限表为空 / 管理员角色绑定被清空，也不会把自己锁在门外。
@@ -14,6 +24,7 @@ export const ADMIN_OPERATION_PERMISSIONS = [
   'document:category:query',
   'document:tag',
   'document:version',
+  'search',
   'system:user',
   'system:role',
   'system:permission',

@@ -13,6 +13,8 @@ export interface DocumentChunk {
   categoryId?: string | null;
   authorId?: string | null;
   teamId?: string | null;
+  /** 文档是否公开；搜索 / 向量 ACL 过滤用 */
+  isPublic?: boolean;
   docStatus?: number | null;
   /** ISO-8601 字符串（ES date 字段不接受 Date#toString()） */
   publishTime?: string | null;

@@ -83,14 +83,11 @@ export class PipelineOrchestrator {
   /**
    * 处理 Search 索引消息。
    *
-   * INDEX：消息已带快照，直接写 kh_document；
+   * INDEX：按 documentId 回查 PG + Mongo 组装完整快照后写 kh_document
+   *        （不信任消息里的正文，避免 1000 字截断与并发快照不一致）；
    * DELETE：按 documentId 删除 kh_document。
    */
-  async handleSearchIndex(
-    type: string,
-    documentId: string,
-    document?: Record<string, unknown>,
-  ): Promise<void> {
+  async handleSearchIndex(type: string, documentId: string): Promise<void> {
     if (!documentId) {
       this.logger.warn(`Search 消息缺少 documentId：type=${type}`);
       return;
@@ -102,13 +99,14 @@ export class PipelineOrchestrator {
     }
 
     if (type === 'INDEX') {
+      const document = (await this.loadDocumentsByIds([documentId]))[0];
       if (!document) {
         this.logger.warn(
-          `Search INDEX 消息缺少 document 快照：documentId=${documentId}`,
+          `Search INDEX 文档不存在：documentId=${documentId}`,
         );
         return;
       }
-      await this.searchIndex.indexDocument(document);
+      await this.searchIndex.indexDocument(this.toSearchIndexDoc(document));
       return;
     }
 
@@ -164,6 +162,28 @@ export class PipelineOrchestrator {
     );
     // buildBatch 内部逐篇 catch：一篇失败不中断同批。
     await this.graphBuild.buildBatch(documents);
+  }
+
+  /**
+   * 已发布文档改公开/所属团队：只同步三套索引上的可见性字段，
+   * 不重跑 embedding / 抽实体。
+   *
+   * 三个 updateVisibility 都在内部 catch，Promise.all 不会因单个索引故障中断。
+   */
+  async updateVisibility(doc: DocumentEntity): Promise<void> {
+    const vis = {
+      isPublic: doc.isPublic ?? false,
+      teamId: doc.teamId ?? null,
+      authorId: doc.authorId ?? null,
+    };
+    this.logger.log(
+      `同步可见性：documentId=${doc.id}, isPublic=${vis.isPublic}, teamId=${vis.teamId ?? '-'}`,
+    );
+    await Promise.all([
+      this.searchIndex.updateVisibility(doc.id, vis),
+      this.vectorIndex.updateVisibility(doc.id, vis),
+      this.graphBuild.updateVisibility(doc.id, vis),
+    ]);
   }
 
   private async loadDocumentsByIds(
@@ -254,6 +274,7 @@ export class PipelineOrchestrator {
       categoryId: document.categoryId,
       authorId: document.authorId,
       teamId: document.teamId,
+      isPublic: document.isPublic ?? false,
       docStatus: document.status,
       publishTime: this.toIsoDate(document.publishTime),
     });
@@ -279,6 +300,33 @@ export class PipelineOrchestrator {
     this.logger.log(
       `RAG 索引完成：documentId=${document.id}, chunks=${chunks.length}, 耗时=${Date.now() - startedAt}ms`,
     );
+  }
+
+  /**
+   * 组装写入 ES kh_document 的完整快照。
+   * 必须带 teamId / isPublic / authorId，否则搜索侧 ACL 无法过滤。
+   */
+  private toSearchIndexDoc(
+    doc: PipelineDocument,
+  ): Record<string, unknown> {
+    return {
+      id: doc.id,
+      title: doc.title,
+      summary: doc.summary ?? null,
+      content: doc.content ?? '',
+      categoryId: doc.categoryId ?? null,
+      tags: doc.tags ?? null,
+      status: doc.status,
+      isPublic: doc.isPublic ?? false,
+      viewCount: doc.viewCount,
+      likeCount: doc.likeCount,
+      commentCount: doc.commentCount,
+      authorId: doc.authorId ?? null,
+      teamId: doc.teamId ?? null,
+      publishTime: this.toIsoDate(doc.publishTime),
+      createdAt: this.toIsoDate(doc.createdAt),
+      updatedAt: this.toIsoDate(doc.updatedAt),
+    };
   }
 
   /** ES date 字段只接受 ISO-8601；非法日期返回 null */

@@ -33,13 +33,10 @@ export class DocumentPipelinePublisher {
 
   constructor(private readonly rabbit: RabbitMqService) {}
 
-  async afterPublish(
-    document: DocumentEntity,
-    content?: string | null,
-  ): Promise<void> {
+  async afterPublish(document: DocumentEntity): Promise<void> {
     await Promise.all([
       this.triggerRagReindex(document.id),
-      this.triggerSearchIndex(document, content),
+      this.triggerSearchIndex(document.id),
       this.triggerKgBuild(document.id),
     ]);
   }
@@ -89,18 +86,14 @@ export class DocumentPipelinePublisher {
   }
 
   /**
-   * Search INDEX 消息带文档快照，消费侧无需回查 PG / Mongo。
-   * content 只截前 1000 字，控制消息体积。
+   * Search INDEX 消息只带 documentId，正文由消费侧回查 PG + Mongo。
+   * 这样不会截断长文，也避免消息里的快照与库内数据不一致。
    */
-  private async triggerSearchIndex(
-    document: DocumentEntity,
-    content?: string | null,
-  ): Promise<void> {
+  private async triggerSearchIndex(documentId: string): Promise<void> {
     const message: SearchIndexMessage = {
       taskId: randomUUID(),
       type: 'INDEX',
-      documentId: document.id,
-      document: this.buildSearchIndexData(document, content),
+      documentId,
     };
 
     const ok = await this.rabbit.publish(
@@ -110,7 +103,7 @@ export class DocumentPipelinePublisher {
     );
 
     this.logger.log(
-      `ES 搜索索引${ok ? '已投递' : '投递失败'}：documentId=${document.id}, taskId=${message.taskId}`,
+      `ES 搜索索引${ok ? '已投递' : '投递失败'}：documentId=${documentId}, taskId=${message.taskId}`,
     );
   }
 
@@ -169,46 +162,4 @@ export class DocumentPipelinePublisher {
     );
   }
 
-  /** 组装写入 ES kh_document 的文档快照 */
-  private buildSearchIndexData(
-    document: DocumentEntity,
-    content?: string | null,
-  ): Record<string, unknown> {
-    const contentPreview = content
-      ? content.substring(0, 1000)
-      : null;
-
-    return {
-      id: document.id,
-      title: document.title,
-      summary: document.summary ?? null,
-      content: contentPreview,
-      categoryId: document.categoryId ?? null,
-      tags: document.tags ?? null,
-      status: document.status,
-      isPublic: document.isPublic ?? false,
-      viewCount: document.viewCount ?? 0,
-      likeCount: document.likeCount ?? 0,
-      commentCount: document.commentCount ?? 0,
-      authorId: document.authorId ?? null,
-      teamId: document.teamId ?? null,
-      publishTime: this.toIsoDate(document.publishTime),
-      createdAt: this.toIsoDate(document.createdAt),
-      updatedAt: this.toIsoDate(document.updatedAt),
-    };
-  }
-
-  /** ES date 字段只接受 ISO-8601；非法日期返回 null */
-  private toIsoDate(
-    value: Date | string | null | undefined,
-  ): string | null {
-    if (value == null) {
-      return null;
-    }
-    const date = value instanceof Date ? value : new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return null;
-    }
-    return date.toISOString();
-  }
 }

@@ -13,6 +13,7 @@ import { RoleEntity } from './entities/role.entity.js';
 import { UserEntity } from './entities/user.entity.js';
 import { UserRoleEntity } from './entities/user-role.entity.js';
 import type { PermissionService } from './permission.service.js';
+import type { TeamService } from '../team/team.service.js';
 
 function makeUser(overrides: Partial<UserEntity> = {}): UserEntity {
   return {
@@ -100,12 +101,17 @@ function createService() {
     getUserPermissionCodes: vi.fn(),
   };
 
+  const teamService = {
+    listAccessibleTeamIds: vi.fn().mockResolvedValue([]),
+  };
+
   const service = new UserService(
     userRepo as unknown as Repository<UserEntity>,
     roleRepo as unknown as Repository<RoleEntity>,
     userRoleRepo as unknown as Repository<UserRoleEntity>,
     documentRepo as unknown as Repository<DocumentEntity>,
     permissionService as unknown as PermissionService,
+    teamService as unknown as TeamService,
   );
 
   return {
@@ -115,6 +121,7 @@ function createService() {
     userRoleRepo,
     documentRepo,
     permissionService,
+    teamService,
     qb,
     userQb,
     docQb,
@@ -179,11 +186,16 @@ describe('UserService', () => {
     expect(qb.select).toHaveBeenCalledWith('r.role_code', 'roleCode');
   });
 
-  it('toAuthUser：只暴露鉴权需要的字段', () => {
+  it('toAuthUser：只暴露鉴权需要的字段（含 teamIds）', () => {
     const { service } = createService();
 
     expect(
-      service.toAuthUser(makeUser(), [RoleCode.USER], ['document:list']),
+      service.toAuthUser(
+        makeUser(),
+        [RoleCode.USER],
+        ['document:list'],
+        ['80001', '80002'],
+      ),
     ).toEqual({
       userId: '10001',
       username: 'admin',
@@ -192,6 +204,7 @@ describe('UserService', () => {
       avatar: null,
       roles: [RoleCode.USER],
       permissions: ['document:list'],
+      teamIds: ['80001', '80002'],
     });
   });
 
@@ -210,8 +223,9 @@ describe('UserService', () => {
     expect(vo).not.toHaveProperty('deleted');
   });
 
-  it('buildAuthUser：禁用账户抛 401，正常账户带角色 + 权限返回', async () => {
-    const { service, userRepo, qb, permissionService } = createService();
+  it('buildAuthUser：禁用账户抛 401，正常账户带角色 + 权限 + 团队返回', async () => {
+    const { service, userRepo, qb, permissionService, teamService } =
+      createService();
     userRepo.findOne.mockResolvedValueOnce(makeUser({ status: 0 }));
 
     await expect(service.buildAuthUser('10001')).rejects.toThrow('账户已禁用');
@@ -222,17 +236,20 @@ describe('UserService', () => {
       'system:user',
       'document:list',
     ]);
+    teamService.listAccessibleTeamIds.mockResolvedValue(['80001']);
 
     await expect(service.buildAuthUser('10001')).resolves.toMatchObject({
       userId: '10001',
       username: 'admin',
       roles: [RoleCode.ADMIN],
       permissions: ['system:user', 'document:list'],
+      teamIds: ['80001'],
     });
-    // 每次构建鉴权用户都要实时查权限，不做 JWT 缓存
+    // 每次构建鉴权用户都要实时查权限 / 团队，不做 JWT 缓存
     expect(
       permissionService.getUserPermissionCodes,
     ).toHaveBeenCalledWith('10001');
+    expect(teamService.listAccessibleTeamIds).toHaveBeenCalledWith('10001');
   });
 
   it('validateCredentials：用户不存在 / 密码错误 / 禁用 / 未激活分别抛 401', async () => {

@@ -75,7 +75,7 @@ describe('DocumentPipelinePublisher', () => {
     const { rabbit, calls } = createRabbit();
     const publisher = new DocumentPipelinePublisher(rabbit);
 
-    await publisher.afterPublish(createDocument(), 'x'.repeat(1200));
+    await publisher.afterPublish(createDocument());
 
     expect(calls).toHaveLength(3);
 
@@ -90,13 +90,8 @@ describe('DocumentPipelinePublisher', () => {
     const searchMessage = searchCall.payload as SearchIndexMessage;
     expect(searchMessage.type).toBe('INDEX');
     expect(searchMessage.documentId).toBe('doc-1');
-
-    const snapshot = searchMessage.document as Record<string, unknown>;
-    expect(snapshot.id).toBe('doc-1');
-    expect(snapshot.title).toBe('年假制度');
-    expect(snapshot.teamId).toBe('team-1');
-    expect(snapshot.isPublic).toBe(true);
-    expect(snapshot.content).toHaveLength(1000);
+    // 消费侧回查 PG + Mongo 全文，消息不再携带快照
+    expect(searchMessage.document).toBeUndefined();
 
     const kgCall = findCall(calls, KG_GRAPH_EXCHANGE);
     expect(kgCall.routingKey).toBe(KG_RK_BUILD_BY_IDS);
@@ -105,7 +100,7 @@ describe('DocumentPipelinePublisher', () => {
     expect(kgMessage.documentIds).toEqual(['doc-1']);
   });
 
-  it('content 未传时快照的 content 为 null', async () => {
+  it('Search 消息只含 taskId / type / documentId', async () => {
     const { rabbit, calls } = createRabbit();
     const publisher = new DocumentPipelinePublisher(rabbit);
 
@@ -113,9 +108,12 @@ describe('DocumentPipelinePublisher', () => {
 
     const searchCall = findCall(calls, SEARCH_INDEX_EXCHANGE);
     const searchMessage = searchCall.payload as SearchIndexMessage;
-    const snapshot = searchMessage.document as Record<string, unknown>;
 
-    expect(snapshot.content).toBeNull();
+    expect(Object.keys(searchMessage).sort()).toEqual([
+      'documentId',
+      'taskId',
+      'type',
+    ]);
   });
 
   it('afterUnpublish 并行投递 RAG / Search / KG 删除消息', async () => {
@@ -151,7 +149,7 @@ describe('DocumentPipelinePublisher', () => {
     const publisher = new DocumentPipelinePublisher(rabbit);
 
     await expect(
-      publisher.afterPublish(createDocument(), '正文'),
+      publisher.afterPublish(createDocument()),
     ).resolves.toBeUndefined();
   });
 });

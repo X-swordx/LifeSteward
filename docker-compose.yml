@@ -101,10 +101,11 @@ services:
       timeout: 10s
       retries: 5
 
-  # Elasticsearch — RAG 向量索引 kh_chunk（dense_vector）
-  # v3 只做向量检索，不需要 IK 分词；v4 做全文索引时再换带 IK 的镜像。
+  # Elasticsearch — RAG 向量索引 kh_chunk（dense_vector）+ 全文索引 kh_document
+  # v10 起改用本地 Dockerfile 构建，自带 analysis-ik（镜像与插件版本严格一致）；
+  # 构建机无外网时应用会自动检测并回退 standard analyzer。
   es:
-    image: elasticsearch:8.17.0
+    build: ./elasticsearch
     container_name: knowledge_hub_elasticsearch
     restart: unless-stopped
     ports:

@@ -26,6 +26,38 @@ export class TeamService {
     private readonly userRepo: Repository<UserEntity>,
   ) {}
 
+  /**
+   * 当前用户可访问的团队 ID（供 AuthUser.teamIds / 文档可见性使用）。
+   * 来源：成员表身份 ∪ 担任负责人；已软删团队不计入。
+   */
+  async listAccessibleTeamIds(userId: string): Promise<string[]> {
+    const [memberRows, led] = await Promise.all([
+      this.memberRepo
+        .createQueryBuilder('m')
+        .select('m.team_id', 'teamId')
+        .where('m.user_id = :userId', { userId })
+        .getRawMany<{ teamId: string | number }>(),
+      this.teamRepo.find({
+        where: { leaderId: userId, deleted: false },
+        select: { id: true },
+      }),
+    ]);
+
+    const ids = [
+      ...new Set([
+        ...memberRows.map((row) => String(row.teamId)),
+        ...led.map((row) => String(row.id)),
+      ]),
+    ];
+    if (!ids.length) return [];
+
+    const teams = await this.teamRepo.find({
+      where: { id: In(ids), deleted: false },
+      select: { id: true },
+    });
+    return teams.map((row) => String(row.id));
+  }
+
   async create(dto: CreateTeamDto): Promise<TeamEntity> {
     const team = this.teamRepo.create({
       id: nextSnowflakeId(),

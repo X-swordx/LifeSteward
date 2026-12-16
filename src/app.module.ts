@@ -22,6 +22,8 @@ import { TeamMemberEntity } from './team/entities/team-member.entity.js';
 import { TeamModule } from './team/team.module.js';
 import { MqModule } from './mq/mq.module.js';
 import { StorageModule } from './storage/storage.module.js';
+import { SearchModule } from './search/search.module.js';
+import { GraphModule } from './graph/graph.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -95,7 +97,9 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthModule,
     TeamModule,
     MqModule,
-    StorageModule
+    StorageModule,
+    SearchModule,
+    GraphModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -239,6 +239,63 @@ describe('TeamService', () => {
     });
   });
 
+  it('listAccessibleTeamIds：成员 ∪ 负责人，去重并过滤软删', async () => {
+    const { service, teamRepo, memberQb } = createService();
+    memberQb.getRawMany.mockResolvedValue([
+      { teamId: '80001' },
+      { teamId: '80002' },
+    ]);
+    teamRepo.find
+      .mockResolvedValueOnce([{ id: '80002' }, { id: '80003' }])
+      .mockResolvedValueOnce([
+        { id: '80001' },
+        { id: '80002' },
+        { id: '80003' },
+      ]);
+
+    await expect(
+      service.listAccessibleTeamIds('user-1'),
+    ).resolves.toEqual(['80001', '80002', '80003']);
+
+    expect(memberQb.where).toHaveBeenCalledWith('m.user_id = :userId', {
+      userId: 'user-1',
+    });
+    expect(teamRepo.find).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: { leaderId: 'user-1', deleted: false },
+      }),
+    );
+    // 第二次查询用 IN 过滤软删的团队
+    expect(teamRepo.find).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { id: expect.anything(), deleted: false },
+      }),
+    );
+  });
+
+  it('listAccessibleTeamIds：软删团队不在结果里', async () => {
+    const { service, teamRepo, memberQb } = createService();
+    memberQb.getRawMany.mockResolvedValue([{ teamId: '80001' }]);
+    teamRepo.find
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: '80001' }]);
+
+    await expect(
+      service.listAccessibleTeamIds('user-1'),
+    ).resolves.toEqual(['80001']);
+  });
+
+  it('listAccessibleTeamIds：无成员且非负责人 → []，不再查团队', async () => {
+    const { service, teamRepo, memberQb } = createService();
+    memberQb.getRawMany.mockResolvedValue([]);
+    teamRepo.find.mockResolvedValueOnce([]);
+
+    await expect(service.listAccessibleTeamIds('user-1')).resolves.toEqual([]);
+    expect(teamRepo.find).toHaveBeenCalledTimes(1);
+  });
+
   it('listMembers：join 未删除用户并输出驼峰字段', async () => {
     const { service, teamRepo, memberQb } = createService();
     teamRepo.findOne.mockResolvedValue(makeTeam());

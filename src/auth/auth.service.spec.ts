@@ -19,6 +19,7 @@ function makeAuthUser(overrides: Partial<AuthUser> = {}): AuthUser {
     avatar: null,
     roles: [RoleCode.ADMIN],
     permissions: [],
+    teamIds: [],
     ...overrides,
   };
 }

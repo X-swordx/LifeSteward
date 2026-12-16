@@ -11,6 +11,8 @@ import {
 import type { DocumentEntity } from './entities/document.entity.js';
 import type { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
 import type { DocumentContentDocument } from './schemas/document-content.schema.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
+import { RoleCode } from '../common/constants/roles.js';
 
 function createService(approvalConfig?: string) {
   const qb = {
@@ -61,10 +63,25 @@ function makeDoc(overrides: Partial<DocumentEntity> = {}): DocumentEntity {
   return {
     id: 'doc-1',
     contentId: 'content-1',
+    authorId: '10001',
     status: DocumentStatus.Draft,
     deleted: false,
     ...overrides,
   } as DocumentEntity;
+}
+
+function makeActor(overrides: Partial<AuthUser> = {}): AuthUser {
+  return {
+    userId: '10001',
+    username: 'author',
+    realName: null,
+    email: null,
+    avatar: null,
+    roles: [RoleCode.USER],
+    permissions: [],
+    teamIds: [],
+    ...overrides,
+  };
 }
 
 function makePendingReview(overrides: Record<string, unknown> = {}) {
@@ -126,6 +143,28 @@ describe('DocumentReviewService', () => {
     await expect(service.submitForReview('doc-1')).rejects.toThrow(
       '该文档已有待审核任务',
     );
+  });
+
+  it('submitForReview 传 actor：非作者 → 403，不改状态', async () => {
+    const { service, em } = createService();
+    em.findOne.mockResolvedValueOnce(makeDoc({ authorId: 'other' }));
+
+    await expect(
+      service.submitForReview('doc-1', makeActor({ userId: '10001' })),
+    ).rejects.toThrow('无权提交该文档审核');
+    expect(em.save).not.toHaveBeenCalled();
+  });
+
+  it('submitForReview 传 actor：作者可提交并回填 updateBy', async () => {
+    const { service, em } = createService();
+    const actor = makeActor({ userId: '10001' });
+    const doc = makeDoc({ authorId: '10001' });
+    em.findOne.mockResolvedValueOnce(doc).mockResolvedValueOnce(null);
+
+    const result = await service.submitForReview('doc-1', actor);
+
+    expect(result.status).toBe(DocumentStatus.PendingReview);
+    expect(doc.updateBy).toBe('10001');
   });
 
   it('submitForReview 已归档 → 400', async () => {

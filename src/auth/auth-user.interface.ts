@@ -7,4 +7,6 @@ export interface AuthUser {
   avatar?: string | null;
   roles: string[];
   permissions: string[];
+  /** 可访问的团队 ID（成员 ∪ 负责人，已去重、过滤软删）；读侧 ACL 用 */
+  teamIds: string[];
 }

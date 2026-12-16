@@ -10,6 +10,8 @@ export interface ChunkInput {
   categoryId?: string | null;
   authorId?: string | null;
   teamId?: string | null;
+  /** 文档是否公开；写进 chunk 供 ES ACL 过滤 */
+  isPublic?: boolean;
   docStatus?: number | null;
   /** ISO-8601 字符串 */
   publishTime?: string | null;
@@ -93,6 +95,7 @@ export class ChunkingService {
           categoryId: input.categoryId ?? null,
           authorId: input.authorId ?? null,
           teamId: input.teamId ?? null,
+          isPublic: input.isPublic ?? false,
           docStatus: input.docStatus ?? null,
           publishTime: input.publishTime ?? null,
         });

@@ -21,6 +21,7 @@ import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UpdateProfileDto } from './dto/profile.dto.js';
 import { UserVO } from './vo/user.vo.js';
 import { PermissionService } from './permission.service.js';
+import { TeamService } from '../team/team.service.js';
 
 @Injectable()
 export class UserService {
@@ -34,6 +35,7 @@ export class UserService {
     @InjectRepository(DocumentEntity)
     private readonly documentRepo: Repository<DocumentEntity>,
     private readonly permissionService: PermissionService,
+    private readonly teamService: TeamService,
   ) {}
 
   async findByUsername(username: string): Promise<UserEntity | null> {
@@ -73,6 +75,7 @@ export class UserService {
     user: UserEntity,
     roles: string[],
     permissions: string[],
+    teamIds: string[] = [],
   ): AuthUser {
     return {
       userId: user.id,
@@ -82,6 +85,7 @@ export class UserService {
       avatar: user.avatar,
       roles,
       permissions,
+      teamIds,
     };
   }
 
@@ -105,12 +109,14 @@ export class UserService {
     if (user.status !== 1) {
       throw new UnauthorizedException('账户已禁用');
     }
-    const roles = await this.getRoleCodes(userId);
-    // 权限码不进 JWT：每次用请求内的 userId 实时重算，
-    // 管理员改完角色/权限后，下一次请求立即生效。
-    const permissions =
-      await this.permissionService.getUserPermissionCodes(userId);
-    return this.toAuthUser(user, roles, permissions);
+    // 权限码、角色、团队范围都不进 JWT：每次用请求内的 userId 实时重算，
+    // 管理员改完角色/权限/团队成员后，下一次请求立即生效。
+    const [roles, permissions, teamIds] = await Promise.all([
+      this.getRoleCodes(userId),
+      this.permissionService.getUserPermissionCodes(userId),
+      this.teamService.listAccessibleTeamIds(userId),
+    ]);
+    return this.toAuthUser(user, roles, permissions, teamIds);
   }
 
   async validateCredentials(
@@ -131,10 +137,12 @@ export class UserService {
     if (!ok) {
       throw new UnauthorizedException('用户名或密码错误');
     }
-    const roles = await this.getRoleCodes(user.id);
-    const permissions =
-      await this.permissionService.getUserPermissionCodes(user.id);
-    return this.toAuthUser(user, roles, permissions);
+    const [roles, permissions, teamIds] = await Promise.all([
+      this.getRoleCodes(user.id),
+      this.permissionService.getUserPermissionCodes(user.id),
+      this.teamService.listAccessibleTeamIds(user.id),
+    ]);
+    return this.toAuthUser(user, roles, permissions, teamIds);
   }
 
   async register(input: {

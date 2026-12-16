@@ -56,11 +56,7 @@ export class DocumentPipelineConsumer {
       `[Search] 收到索引消息：type=${body.type}, taskId=${body.taskId}, documentId=${body.documentId}`,
     );
 
-    await this.orchestrator.handleSearchIndex(
-      body.type,
-      body.documentId,
-      body.document,
-    );
+    await this.orchestrator.handleSearchIndex(body.type, body.documentId);
   }
 
   private async handleKg(message: ConsumeMessage): Promise<void> {

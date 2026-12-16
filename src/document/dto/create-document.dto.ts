@@ -5,7 +5,7 @@ import { DocumentStatus } from '../document-status.js';
  * 创建文档请求体。
  *
  * 只有 title / content 必填；其余字段不传就保持 null / 数据库默认值。
- * createBy / authorId 在 v1 先由请求体传入，v7 接入 JWT 后必须从登录态取。
+ * createBy / authorId 从 v10 起完全由登录态决定，请求体不再接受。
  */
 export class CreateDocumentDto {
   /** 标题 */
@@ -31,11 +31,6 @@ export class CreateDocumentDto {
   @IsString()
   teamId?: string;
 
-  /** 作者 ID（BIGINT 的字符串形式） */
-  @IsOptional()
-  @IsString()
-  authorId?: string;
-
   /** 封面图 URL */
   @IsOptional()
   @IsString()
@@ -60,9 +55,4 @@ export class CreateDocumentDto {
   @IsOptional()
   @IsBoolean()
   isPublic?: boolean;
-
-  /** 创建人 ID（BIGINT 的字符串形式） */
-  @IsOptional()
-  @IsString()
-  createBy?: string;
 }

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Client } from '@elastic/elasticsearch';
+import type { estypes } from '@elastic/elasticsearch';
 import type { DocumentChunk } from './types/pipeline.types.js';
 
 /**
@@ -57,6 +58,8 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(`Elasticsearch 已连接：status=${health.status}`);
 
       await this.createIndexIfNotExists();
+      // 旧索引没有 is_public；显式补 mapping，避免动态映射猜错类型
+      await this.ensureVisibilityMapping();
       this.logger.log(
         `Elasticsearch 向量索引已就绪：index=${this.index} dims=${this.dimension}`,
       );
@@ -131,6 +134,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         category_id: chunk.categoryId ?? null,
         author_id: chunk.authorId ?? null,
         team_id: chunk.teamId ?? null,
+        is_public: chunk.isPublic ?? false,
         doc_status: chunk.docStatus ?? null,
         publish_time: chunk.publishTime ?? null,
         indexed_at: new Date().toISOString(),
@@ -194,6 +198,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
           category_id: { type: 'keyword' },
           author_id: { type: 'keyword' },
           team_id: { type: 'keyword' },
+          is_public: { type: 'boolean' },
           doc_status: { type: 'integer' },
           publish_time: { type: 'date' },
           indexed_at: { type: 'date' },
@@ -208,6 +213,64 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     });
 
     this.logger.log(`ES 索引已创建：${this.index}`);
+  }
+
+  /** 已有索引补可见性字段（旧 mapping 没有 is_public） */
+  private async ensureVisibilityMapping(): Promise<void> {
+    if (!this.es) {
+      return;
+    }
+    try {
+      const properties: Record<string, estypes.MappingProperty> = {
+        is_public: { type: 'boolean' },
+      };
+      await this.es.indices.putMapping({
+        index: this.index,
+        properties,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `kh_chunk 可见性 mapping 更新失败：${this.errorMessage(error)}`,
+      );
+    }
+  }
+
+  /**
+   * 已发布文档改公开 / 所属团队：批量更新该文档全部 chunk 的可见性字段。
+   * 只改元数据，不重算 embedding。
+   */
+  async updateVisibility(
+    documentId: string,
+    vis: { isPublic: boolean; teamId: string | null; authorId: string | null },
+  ): Promise<void> {
+    if (!this.es) {
+      return;
+    }
+    try {
+      const result = await this.es.updateByQuery({
+        index: this.index,
+        refresh: true,
+        query: { term: { document_id: documentId } },
+        script: {
+          source:
+            'ctx._source.is_public = params.is_public; ' +
+            'ctx._source.team_id = params.team_id; ' +
+            'ctx._source.author_id = params.author_id;',
+          params: {
+            is_public: vis.isPublic,
+            team_id: vis.teamId,
+            author_id: vis.authorId,
+          },
+        },
+      });
+      this.logger.log(
+        `向量块可见性已更新：documentId=${documentId}, updated=${result.updated ?? 0}`,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `向量块可见性更新失败：documentId=${documentId}, ${this.errorMessage(error)}`,
+      );
+    }
   }
 
   private isIndexNotFound(error: unknown): boolean {
