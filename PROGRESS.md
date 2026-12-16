@@ -20,7 +20,7 @@
 
 ## 阶段 C · RAG 与对话
 
-- [x] v11 混合检索 + RRF + rerank + 非流式问答（T1–T8 验收通过，待用户确认提交；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
+- [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [ ] v12 图谱查询/建图改进
 - [ ] v13 会话与消息落库
 - [ ] v14 SSE 流式 + 联网搜索
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v11 验收完成，等待用户确认提交** ✅ — 任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)
+**v11 已完成** ✅ — 任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)（commit 8ac008e · tag learn-v11）
 
 目标：在 v10 文档检索之上补齐 RAG 链路——kh_chunk 关键词 BM25 + 向量 kNN
 并行召回 → RRF 融合 → reranker 精排 → `POST /rag/search` 只召回 →
@@ -56,7 +56,7 @@
 - [x] T5 HybridRetrievalService（嵌入失败降级 + rerank 覆盖）（embedding 失败走纯关键词，rerank 为空回退 RRF，build 通过）
 - [x] T6 AiChatService / DTO / Controller / Module 接线（原生 fetch 调 LLM，`POST /rag/search`、`POST /ai/chat` 均挂 `search` 权限，引用来源过滤，build 通过）
 - [x] T7 单元测试 + build / lint / test（新增 4 个 spec 33 条，265/265 全绿；build 通过；lint 仅剩 5 条既有 `document.service.ts` 告警）
-- [x] T8 E2E / 清理 / PROGRESS / 画布（92 项断言全通过：主链路 68 = 鉴权与参数校验 18 + 混合检索 22 + 问答 13 + 索引/分词/重复发布 10 + v10 回归 7，另起进程变体 7 = rerank 关闭回退 RRF / 无 LLM Key 503 / ES 不可用空结果，清理与数据库基线 17；4 篇测试文档软删，ES kh_chunk / kh_document、Neo4j 节点归零，PG 无活跃文档；USER search 权限绑定与 11 条角色绑定 / 17 权限 / 3 活跃用户基线恢复；stub 与 3100/3101/3102/3103 进程已释放；画布阶段 C 版本行、v11 区块更新并推送重拉验证；commit / tag 待用户确认「v11 完成了」后执行）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（92 项断言全通过：主链路 68 = 鉴权与参数校验 18 + 混合检索 22 + 问答 13 + 索引/分词/重复发布 10 + v10 回归 7，另起进程变体 7 = rerank 关闭回退 RRF / 无 LLM Key 503 / ES 不可用空结果，清理与数据库基线 17；4 篇测试文档软删，ES kh_chunk / kh_document、Neo4j 节点归零，PG 无活跃文档；USER search 权限绑定与 11 条角色绑定 / 17 权限 / 3 活跃用户基线恢复；stub 与 3100/3101/3102/3103 进程已释放；画布阶段 C 版本行、v11 区块更新并推送重拉验证；完成后更新顶部路线图与 v11 状态为已完成，画布同步 commit / tag 并重拉验证；commit 8ac008e / tag learn-v11）
 
 v11 规划要点：
 
@@ -412,6 +412,10 @@ T1–T8 全部实现并通过验收，未 push 远端。
 
 v4 已完成（2026-12-07）：`commit d236653` + `tag learn-v4`；T1–T8 全部实现
 并通过 E2E 验收。推送仍按用户决定暂缓。
+
+**v11 混合检索 + RRF + rerank + 非流式问答** 已完成并通过 E2E 验收（2026-12-16）：
+`commit 8ac008e` + `tag learn-v11`；推送仍按用户决定暂缓。任务卡：
+[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)。
 
 **v10 读取/搜索/图谱接口 + ACL** 已完成并通过 E2E 验收（2026-12-16）：
 `commit d5204fa` + `tag learn-v10`；推送仍按用户决定暂缓。任务卡：
