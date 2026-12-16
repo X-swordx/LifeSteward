@@ -24,6 +24,7 @@ import { MqModule } from './mq/mq.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { SearchModule } from './search/search.module.js';
 import { GraphModule } from './graph/graph.module.js';
+import { AiModule } from './ai/ai.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -100,6 +101,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     StorageModule,
     SearchModule,
     GraphModule,
+    AiModule,
   ],
   controllers: [AppController],
   providers: [AppService],

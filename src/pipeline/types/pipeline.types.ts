@@ -22,6 +22,21 @@ export interface DocumentChunk {
   embedding?: number[];
 }
 
+/** kh_chunk 检索命中（关键词 / 向量 / RRF 融合后共用） */
+export interface ChunkHit {
+  chunkId: string;
+  documentId: string;
+  documentTitle: string;
+  content: string;
+  heading: string | null;
+  /** 当前阶段得分：原始检索分、RRF 分或 rerank 分 */
+  score: number;
+  /** 关键词路原始 BM25 分（仅被关键词召回时有值） */
+  bm25Score?: number;
+  /** 向量路原始 cosine 分（仅被向量召回时有值） */
+  vectorScore?: number;
+}
+
 /** 图谱实体（如「财务部」「差旅报销制度」） */
 export interface ExtractedEntity {
   name: string;

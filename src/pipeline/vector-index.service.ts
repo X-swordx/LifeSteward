@@ -7,7 +7,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Client } from '@elastic/elasticsearch';
 import type { estypes } from '@elastic/elasticsearch';
-import type { DocumentChunk } from './types/pipeline.types.js';
+import type {
+  ChunkHit,
+  DocumentChunk,
+} from './types/pipeline.types.js';
 
 /**
  * ES 向量索引（kh_chunk）。
@@ -27,6 +30,8 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
   private readonly dimension: number;
 
   private es: Client | null = null;
+  /** ES 是否装了 analysis-ik；缺失时 kh_chunk 使用 standard analyzer */
+  private ikEnabled = false;
 
   constructor(config: ConfigService) {
     this.enabled =
@@ -57,7 +62,8 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       const health = await this.es.cluster.health();
       this.logger.log(`Elasticsearch 已连接：status=${health.status}`);
 
-      await this.createIndexIfNotExists();
+      this.ikEnabled = await this.detectIk();
+      await this.ensureIndex();
       // 旧索引没有 is_public；显式补 mapping，避免动态映射猜错类型
       await this.ensureVisibilityMapping();
       this.logger.log(
@@ -119,7 +125,7 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    await this.createIndexIfNotExists();
+    await this.ensureIndex();
 
     const operations = chunks.flatMap((chunk) => [
       { index: { _index: this.index, _id: chunk.chunkId } },
@@ -166,15 +172,37 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async createIndexIfNotExists(): Promise<void> {
+  /**
+   * 确保 kh_chunk 索引存在（dense_vector + 可选 IK）。
+   * 已有索引若在 IK 可用时仍是旧 mapping，会删除重建（需重新发布文档）。
+   */
+  private async ensureIndex(): Promise<void> {
     if (!this.es) {
       return;
     }
 
     const exists = await this.es.indices.exists({ index: this.index });
     if (exists) {
-      return;
+      const mapping = await this.es.indices.getMapping({ index: this.index });
+      const content = (mapping[this.index]?.mappings?.properties
+        ?.content ?? null) as { analyzer?: string } | null;
+      if (this.ikEnabled && content?.analyzer !== 'ik_max_word') {
+        this.logger.warn(
+          `索引 ${this.index} 未使用 IK，将删除重建（请重新发布文档）`,
+        );
+        await this.es.indices.delete({ index: this.index });
+      } else {
+        return;
+      }
     }
+
+    const textField: estypes.MappingProperty = this.ikEnabled
+      ? {
+          type: 'text',
+          analyzer: 'ik_max_word',
+          search_analyzer: 'ik_smart',
+        }
+      : { type: 'text' };
 
     await this.es.indices.create({
       index: this.index,
@@ -188,10 +216,10 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
           chunk_id: { type: 'keyword' },
           document_id: { type: 'keyword' },
           document_title: {
-            type: 'text',
+            ...textField,
             fields: { keyword: { type: 'keyword' } },
           },
-          content: { type: 'text' },
+          content: textField,
           heading: { type: 'keyword' },
           chunk_index: { type: 'integer' },
           total_chunks: { type: 'integer' },
@@ -212,7 +240,26 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    this.logger.log(`ES 索引已创建：${this.index}`);
+    this.logger.log(`ES 索引已创建：${this.index}（IK=${this.ikEnabled}）`);
+  }
+
+  /** 探测 IK 插件；插件缺失或节点信息不可读时回退 standard analyzer */
+  private async detectIk(): Promise<boolean> {
+    try {
+      const info = await this.es!.nodes.info({ metric: 'plugins' });
+      return Object.values(info.nodes ?? {}).some((node) => {
+        const plugins = (node as { plugins?: Array<{ name?: string }> })
+          .plugins;
+        return (
+          plugins?.some((p) => p.name?.includes('analysis-ik')) ?? false
+        );
+      });
+    } catch (error) {
+      this.logger.warn(
+        `IK 插件探测失败，回退 standard：${this.errorMessage(error)}`,
+      );
+      return false;
+    }
   }
 
   /** 已有索引补可见性字段（旧 mapping 没有 is_public） */
@@ -271,6 +318,181 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
         `向量块可见性更新失败：documentId=${documentId}, ${this.errorMessage(error)}`,
       );
     }
+  }
+
+  /**
+   * BM25 关键词检索（document_title^2 + content）。
+   * ES 不可用或查询失败返回 []。
+   */
+  async keywordSearch(query: string, topK = 20): Promise<ChunkHit[]> {
+    if (!this.es) {
+      this.logger.warn('跳过关键词检索（ES 不可用）');
+      return [];
+    }
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+
+    const k = this.clampTopK(topK);
+    try {
+      const response = await this.es.search({
+        index: this.index,
+        size: k,
+        query: {
+          multi_match: {
+            query: trimmed,
+            fields: ['document_title^2', 'content'],
+            ...(this.ikEnabled ? { analyzer: 'ik_smart' } : {}),
+          },
+        },
+        _source: [
+          'chunk_id',
+          'document_id',
+          'document_title',
+          'content',
+          'heading',
+        ],
+      });
+      return this.mapHits(response.hits.hits);
+    } catch (error) {
+      this.logger.warn(`关键词检索失败：${this.errorMessage(error)}`);
+      return [];
+    }
+  }
+
+  /** kNN 检索知识块（cosine）；ES 不可用或索引为空时返回 [] */
+  async knnSearch(queryVector: number[], topK = 20): Promise<ChunkHit[]> {
+    if (!this.es) {
+      this.logger.warn('跳过向量检索（ES 不可用）');
+      return [];
+    }
+    if (!queryVector.length) return [];
+
+    const k = this.clampTopK(topK);
+    try {
+      const response = await this.es.search({
+        index: this.index,
+        size: k,
+        knn: {
+          field: 'embedding',
+          query_vector: queryVector,
+          k,
+          num_candidates: Math.max(k * 10, 50),
+        },
+        _source: [
+          'chunk_id',
+          'document_id',
+          'document_title',
+          'content',
+          'heading',
+        ],
+      });
+      return this.mapHits(response.hits.hits);
+    } catch (error) {
+      this.logger.warn(`向量检索失败：${this.errorMessage(error)}`);
+      return [];
+    }
+  }
+
+  /**
+   * 混合检索粗排：关键词 + 向量并行召回，再按 chunkId 做 RRF 融合。
+   * 嵌入失败或未传入时只走关键词。
+   */
+  async searchHybrid(params: {
+    query: string;
+    queryVector?: number[] | null;
+    hybridTopK?: number;
+    rrfC?: number;
+  }): Promise<ChunkHit[]> {
+    const hybridTopK = this.clampTopK(params.hybridTopK ?? 20);
+    const rrfC = params.rrfC && params.rrfC > 0 ? params.rrfC : 60;
+
+    const [keywordHits, vectorHits] = await Promise.all([
+      this.keywordSearch(params.query, hybridTopK),
+      params.queryVector?.length
+        ? this.knnSearch(params.queryVector, hybridTopK)
+        : Promise.resolve([] as ChunkHit[]),
+    ]);
+
+    const fused = this.rrfFuse(keywordHits, vectorHits, rrfC);
+    this.logger.log(
+      `混合检索 RRF：keyword=${keywordHits.length}, vector=${vectorHits.length}, fused=${fused.length}`,
+    );
+    return fused;
+  }
+
+  private clampTopK(topK: number): number {
+    return Math.min(Math.max(topK, 1), 50);
+  }
+
+  private mapHits(
+    hits: Array<{
+      _id?: string;
+      _score?: number | null;
+      _source?: unknown;
+    }>,
+  ): ChunkHit[] {
+    return hits.map((hit) => {
+      const src = (hit._source ?? {}) as Record<string, unknown>;
+      return {
+        chunkId: this.sourceText(src.chunk_id) || hit._id || '',
+        documentId: this.sourceText(src.document_id),
+        documentTitle: this.sourceText(src.document_title),
+        content: this.sourceText(src.content),
+        heading:
+          typeof src.heading === 'string' && src.heading
+            ? src.heading
+            : null,
+        score: hit._score ?? 0,
+      };
+    });
+  }
+
+  private sourceText(value: unknown): string {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    return '';
+  }
+
+  /**
+   * Reciprocal Rank Fusion：score(d) = Σ 1 / (C + rank)
+   * 两路各自按原始得分降序排序后从 rank=1 开始累加；同一 chunkId 合并。
+   */
+  private rrfFuse(
+    keywordHits: ChunkHit[],
+    vectorHits: ChunkHit[],
+    rrfC: number,
+  ): ChunkHit[] {
+    const fused = new Map<string, ChunkHit>();
+
+    const addChannel = (
+      hits: ChunkHit[],
+      channel: 'keyword' | 'vector',
+    ) => {
+      const sorted = [...hits].sort((a, b) => b.score - a.score);
+      sorted.forEach((hit, rankIndex) => {
+        const rrf = 1 / (rrfC + rankIndex + 1);
+        const existing = fused.get(hit.chunkId);
+        if (!existing) {
+          fused.set(hit.chunkId, {
+            ...hit,
+            score: rrf,
+            bm25Score: channel === 'keyword' ? hit.score : 0,
+            vectorScore: channel === 'vector' ? hit.score : 0,
+          });
+          return;
+        }
+        existing.score += rrf;
+        if (channel === 'keyword') existing.bm25Score = hit.score;
+        if (channel === 'vector') existing.vectorScore = hit.score;
+      });
+    };
+
+    addChannel(keywordHits, 'keyword');
+    addChannel(vectorHits, 'vector');
+
+    return [...fused.values()].sort((a, b) => b.score - a.score);
   }
 
   private isIndexNotFound(error: unknown): boolean {

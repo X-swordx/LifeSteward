@@ -20,7 +20,7 @@
 
 ## 阶段 C · RAG 与对话
 
-- [ ] v11 混合检索 + RRF + rerank + 非流式问答
+- [x] v11 混合检索 + RRF + rerank + 非流式问答（T1–T8 验收通过，待用户确认提交；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [ ] v12 图谱查询/建图改进
 - [ ] v13 会话与消息落库
 - [ ] v14 SSE 流式 + 联网搜索
@@ -41,6 +41,32 @@
 ---
 
 ## 当前任务
+
+**v11 验收完成，等待用户确认提交** ✅ — 任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)
+
+目标：在 v10 文档检索之上补齐 RAG 链路——kh_chunk 关键词 BM25 + 向量 kNN
+并行召回 → RRF 融合 → reranker 精排 → `POST /rag/search` 只召回 →
+`POST /ai/chat` 带引用非流式问答。本版不引入 LangChain，用原生 fetch；
+块级 ACL 留给 v15。
+
+- [x] T1 配置 + ChunkHit + PipelineModule 导出 EmbeddingService（`.env.example` 加 `RAG_*` / `AI_CHAT_TIMEOUT_MS`，`ChunkHit` 贯穿检索链路，build 通过）
+- [x] T2 VectorIndexService 检索方法 + RRF 融合（`keywordSearch` / `knnSearch` 并行 + `rrfFuse`，保留 `bm25Score` / `vectorScore`，失败返回 `[]`，build 通过）
+- [x] T3 kh_chunk mapping IK + 探测与回退（`detectIk`，旧 mapping 无 IK 时删索引重建，无 IK 回退 standard 且不传 analyzer，build 通过）
+- [x] T4 RerankerService（含全路径降级）（DashScope text-rerank，未启用 / 无 Key / 非 2xx / 空结果 / 异常均返回 null，build 通过）
+- [x] T5 HybridRetrievalService（嵌入失败降级 + rerank 覆盖）（embedding 失败走纯关键词，rerank 为空回退 RRF，build 通过）
+- [x] T6 AiChatService / DTO / Controller / Module 接线（原生 fetch 调 LLM，`POST /rag/search`、`POST /ai/chat` 均挂 `search` 权限，引用来源过滤，build 通过）
+- [x] T7 单元测试 + build / lint / test（新增 4 个 spec 33 条，265/265 全绿；build 通过；lint 仅剩 5 条既有 `document.service.ts` 告警）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（92 项断言全通过：主链路 68 = 鉴权与参数校验 18 + 混合检索 22 + 问答 13 + 索引/分词/重复发布 10 + v10 回归 7，另起进程变体 7 = rerank 关闭回退 RRF / 无 LLM Key 503 / ES 不可用空结果，清理与数据库基线 17；4 篇测试文档软删，ES kh_chunk / kh_document、Neo4j 节点归零，PG 无活跃文档；USER search 权限绑定与 11 条角色绑定 / 17 权限 / 3 活跃用户基线恢复；stub 与 3100/3101/3102/3103 进程已释放；画布阶段 C 版本行、v11 区块更新并推送重拉验证；commit / tag 待用户确认「v11 完成了」后执行）
+
+v11 规划要点：
+
+- 两路各自按原始分排序后做 RRF：`score = Σ 1/(C+rank)`，同时保留
+  `bm25Score` / `vectorScore`；`rrfFuse` 为纯函数，不原地修改入参；
+- rerank 未配 Key / 非 2xx / 空结果 / 超时全部返回 null，上层回退 RRF；
+- query 向量化失败只走关键词；
+- kh_chunk 复用 v10 的 IK 探测与回退逻辑，旧 mapping 检测到 IK 后重建；
+- `/rag/search`、`/ai/chat` 仅要求 `search` 功能权限；block 级 ACL 留 v15；
+- 问答用系统提示词约束「只依据资料 + [n] 标注」，sources 只返回被引用摘录。
 
 **v10 已完成** ✅ — 任务卡：[docs/v10-read-search-acl.md](docs/v10-read-search-acl.md)（commit d5204fa · tag learn-v10）
 
