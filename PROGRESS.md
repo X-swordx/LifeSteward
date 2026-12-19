@@ -22,7 +22,7 @@
 
 - [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [x] v12 图谱全景接口 / 建图改进（commit 0175467 · tag learn-v12；任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)）
-- [x] v13 会话与消息落库（commit 待提交 · tag learn-v13；任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)）
+- [x] v13 会话与消息落库（commit 4a796f2 · tag learn-v13；任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)）
 - [ ] v14 SSE 流式 + 联网搜索
 
 ## 阶段 D · Agent 与记忆
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v13 已完成** ✅ — 任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)（commit 待提交 · tag learn-v13）
+**v13 已完成** ✅ — 任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)（commit 4a796f2 · tag learn-v13）
 
 目标：给 RAG 对话补上会话与消息持久化——新增 `kh_ai_session` /
 `kh_ai_message` 两张表与实体；`ChatSessionService` 提供分页列表 / 新建 /
@@ -59,7 +59,7 @@ LangChain；响应只新增 `sessionId`，`answer` / `sources` 形状不变。
 - [x] T5 Controller 路由（`chat` 传 `CurrentUser` 与 `sessionId`；新增 GET/POST `/ai/sessions`、GET `/:id/messages`、PATCH/DELETE `/:id`，全部挂 `search` 权限，build 通过）
 - [x] T6 模块与实体注册（`AiModule` providers 加 `ChatSessionService`；`AppModule` entities 注册两个 AI 实体，build 通过）
 - [x] T7 单元测试 + build / lint / test（`chat-session.service.spec.ts` 新增 15 条，`ai-chat.service.spec.ts` 扩展 9 条并更新既有 mock；总数 299/29 全绿；build 通过；lint 仅剩既有 5 条告警）
-- [x] T8 E2E / 清理 / PROGRESS / 画布（167 项断言全通过：鉴权与权限回收/恢复、DTO 校验、CRUD 与跨用户归属、对话落库与自动标题、无命中/无 Key 变体、空白不落库、不存在的 sessionId 404、v7/v10/v11/v12 回归；测试文档软删，ES `kh_chunk`/`kh_document`、Neo4j 节点、活跃文档与会话/消息表归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/stub 进程释放，临时脚本与日志已删；画布 v13 区块与阶段 C 版本行已同步；commit 待提交 / tag learn-v13）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（167 项断言全通过：鉴权与权限回收/恢复、DTO 校验、CRUD 与跨用户归属、对话落库与自动标题、无命中/无 Key 变体、空白不落库、不存在的 sessionId 404、v7/v10/v11/v12 回归；测试文档软删，ES `kh_chunk`/`kh_document`、Neo4j 节点、活跃文档与会话/消息表归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/stub 进程释放，临时脚本与日志已删；画布 v13 区块与阶段 C 版本行已同步；commit 4a796f2 / tag learn-v13）
 
 v13 规划要点：
 
