@@ -5,21 +5,15 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
+import { ChatSessionService } from './chat-session.service.js';
+import type { ChatSource } from './chat.types.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+
+export type { ChatSource } from './chat.types.js';
 
 const EXCERPT_LEN = 200;
 const CITATION_PATTERN = '\\[(\\d+)\\]';
-
-/** 返给前端的溯源条目（摘录，不含整块正文） */
-export interface ChatSource {
-  /** 资料编号，与回答中的 [n] 对应 */
-  index: number;
-  documentId: string;
-  documentTitle: string;
-  heading: string | null;
-  excerpt: string;
-  score: number;
-}
 
 interface ChatCompletionResponse {
   choices?: Array<{ message?: { content?: unknown } }>;
@@ -41,6 +35,7 @@ export class AiChatService {
   constructor(
     config: ConfigService,
     private readonly retrieval: HybridRetrievalService,
+    private readonly sessions: ChatSessionService,
   ) {
     this.apiKey =
       config.get<string>('OPENAI_API_KEY')?.trim() ||
@@ -60,17 +55,42 @@ export class AiChatService {
       Number.isFinite(timeout) && timeout > 0 ? timeout : 60000;
   }
 
-  async chat(question: string, topK = 5) {
+  async chat(
+    question: string,
+    topK = 5,
+    user?: AuthUser,
+    sessionId?: string,
+  ): Promise<{
+    sessionId: string | null;
+    answer: string;
+    sources: ChatSource[];
+  }> {
     const trimmed = question.trim();
     if (!trimmed) {
-      return { answer: '请输入问题。', sources: [] as ChatSource[] };
+      return {
+        sessionId: sessionId ?? null,
+        answer: '请输入问题。',
+        sources: [] as ChatSource[],
+      };
     }
 
     const hits = await this.retrieval.retrieve(trimmed, topK);
     if (!hits.length) {
+      const answer = '知识库里没有相关内容。';
+      const sources: ChatSource[] = [];
+      const session = user
+        ? await this.sessions.appendTurn(
+            user.userId,
+            sessionId,
+            trimmed,
+            answer,
+            sources,
+          )
+        : null;
       return {
-        answer: '知识库里没有相关内容。',
-        sources: [] as ChatSource[],
+        sessionId: session?.id ?? sessionId ?? null,
+        answer,
+        sources,
       };
     }
 
@@ -83,10 +103,23 @@ export class AiChatService {
     const context = this.buildContext(hits);
     const answer = await this.invokeLlm(trimmed, context);
     const sources = this.toCitedSources(answer, hits);
+    const session = user
+      ? await this.sessions.appendTurn(
+          user.userId,
+          sessionId,
+          trimmed,
+          answer,
+          sources,
+        )
+      : null;
     this.logger.log(
       `RAG 对话完成：hits=${hits.length}, cited=${sources.length}, answerLength=${answer.length}`,
     );
-    return { answer, sources };
+    return {
+      sessionId: session?.id ?? sessionId ?? null,
+      answer,
+      sources,
+    };
   }
 
   private async invokeLlm(question: string, context: string): Promise<string> {

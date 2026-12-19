@@ -1,9 +1,26 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { AiChatService } from './ai-chat.service.js';
+import { ChatSessionService } from './chat-session.service.js';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { ChatDto } from './dto/chat.dto.js';
 import { RagSearchDto } from './dto/rag-search.dto.js';
+import {
+  CreateSessionDto,
+  QuerySessionDto,
+  UpdateSessionDto,
+} from './dto/session.dto.js';
 import { RequirePermission } from '../auth/decorators/require-permission.decorator.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 import { PermissionCode } from '../common/constants/permissions.js';
 
 @Controller()
@@ -11,6 +28,7 @@ export class AiController {
   constructor(
     private readonly aiChat: AiChatService,
     private readonly retrieval: HybridRetrievalService,
+    private readonly sessions: ChatSessionService,
   ) {}
 
   /**
@@ -23,10 +41,55 @@ export class AiController {
     return this.retrieval.retrieve(dto.query.trim(), dto.topK ?? 5);
   }
 
-  /** RAG 对话：混合检索后再作答 */
+  /** RAG 对话：混合检索后再作答，可选落库到会话 */
   @Post('ai/chat')
   @RequirePermission(PermissionCode.search)
-  chat(@Body() dto: ChatDto) {
-    return this.aiChat.chat(dto.content, dto.topK ?? 5);
+  chat(@Body() dto: ChatDto, @CurrentUser() user: AuthUser) {
+    return this.aiChat.chat(dto.content, dto.topK ?? 5, user, dto.sessionId);
+  }
+
+  /** 我的会话分页列表 */
+  @Get('ai/sessions')
+  @RequirePermission(PermissionCode.search)
+  listSessions(@CurrentUser() user: AuthUser, @Query() query: QuerySessionDto) {
+    return this.sessions.pageMine(user.userId, query);
+  }
+
+  /** 新建会话 */
+  @Post('ai/sessions')
+  @RequirePermission(PermissionCode.search)
+  createSession(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateSessionDto,
+  ) {
+    return this.sessions.create(user.userId, dto);
+  }
+
+  /** 某个会话的历史消息 */
+  @Get('ai/sessions/:id/messages')
+  @RequirePermission(PermissionCode.search)
+  listSessionMessages(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+  ) {
+    return this.sessions.listMessages(user.userId, id);
+  }
+
+  /** 重命名会话 */
+  @Patch('ai/sessions/:id')
+  @RequirePermission(PermissionCode.search)
+  renameSession(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateSessionDto,
+  ) {
+    return this.sessions.rename(user.userId, id, dto);
+  }
+
+  /** 删除会话及其消息 */
+  @Delete('ai/sessions/:id')
+  @RequirePermission(PermissionCode.search)
+  deleteSession(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.sessions.remove(user.userId, id);
   }
 }

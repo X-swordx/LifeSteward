@@ -2,7 +2,9 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiChatService } from './ai-chat.service.js';
+import type { ChatSessionService } from './chat-session.service.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
 
 function createConfig(values: Record<string, string> = {}): ConfigService {
@@ -28,11 +30,25 @@ function createService(
   hits: ChunkHit[] = [hit('a'), hit('b')],
 ) {
   const retrieval = { retrieve: vi.fn().mockResolvedValue(hits) };
+  const sessions = {
+    appendTurn: vi.fn().mockResolvedValue({ id: 'session-new' }),
+  };
   const service = new AiChatService(
     createConfig(configValues),
     retrieval as unknown as HybridRetrievalService,
+    sessions as unknown as ChatSessionService,
   );
-  return { service, retrieval };
+  return { service, retrieval, sessions };
+}
+
+function user(): AuthUser {
+  return {
+    userId: 'u-1',
+    username: 'user',
+    roles: [],
+    permissions: ['search'],
+    teamIds: [],
+  };
 }
 
 function llmResponse(content: unknown, ok = true, status = 200) {
@@ -53,36 +69,43 @@ describe('AiChatService', () => {
   });
 
   it('空白问题直接返回提示，不调检索与 LLM', async () => {
-    const { service, retrieval } = createService({ OPENAI_API_KEY: 'key' });
+    const { service, retrieval, sessions } = createService({
+      OPENAI_API_KEY: 'key',
+    });
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(service.chat('   ')).resolves.toEqual({
+      sessionId: null,
       answer: '请输入问题。',
       sources: [],
     });
     expect(retrieval.retrieve).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 
   it('检索无结果时返回固定话术，即使没配 Key 也不 503', async () => {
-    const { service } = createService({}, []);
+    const { service, sessions } = createService({}, []);
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(service.chat('年假')).resolves.toEqual({
+      sessionId: null,
       answer: '知识库里没有相关内容。',
       sources: [],
     });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 
   it('有检索结果但没 Key 抛 ServiceUnavailableException', async () => {
-    const { service } = createService({});
+    const { service, sessions } = createService({});
 
     await expect(service.chat('年假')).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 
   it('有 Key 时请求模型与 messages 正确，返回 answer 并过滤引用来源', async () => {
@@ -109,6 +132,7 @@ describe('AiChatService', () => {
     expect(body.messages[1].content).toContain('[1] 文档-a');
     expect(body.messages[1].content).toContain('[2] 文档-b');
     expect(body.messages[1].content).toContain('用户问题：年假几天');
+    expect(result.sessionId).toBeNull();
     expect(result.answer).toBe('年假 5 天 [2]。');
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0].index).toBe(2);
@@ -179,5 +203,135 @@ describe('AiChatService', () => {
 
     expect(result.answer).toBe('答案 [1]');
     expect(result.sources.map((source) => source.index)).toEqual([1]);
+  });
+
+  it('空白问题带 user 与 sessionId：沿用 sessionId 且不落库', async () => {
+    const { service, retrieval, sessions } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      service.chat('  \n  ', 5, user(), 'session-old'),
+    ).resolves.toEqual({
+      sessionId: 'session-old',
+      answer: '请输入问题。',
+      sources: [],
+    });
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+  });
+
+  it('检索无结果且已登录：落库固定回答并返回新 sessionId', async () => {
+    const { service, sessions } = createService({}, []);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await service.chat('  年假  ', 5, user(), 'session-old');
+
+    expect(result).toEqual({
+      sessionId: 'session-new',
+      answer: '知识库里没有相关内容。',
+      sources: [],
+    });
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      'session-old',
+      '年假',
+      '知识库里没有相关内容。',
+      [],
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('检索无结果且无 user：不落库', async () => {
+    const { service, sessions } = createService({}, []);
+
+    await expect(service.chat('年假')).resolves.toEqual({
+      sessionId: null,
+      answer: '知识库里没有相关内容。',
+      sources: [],
+    });
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+  });
+
+  it('有结果但没 Key 且已登录：抛 503 且不落库', async () => {
+    const { service, sessions } = createService({});
+
+    await expect(service.chat('年假', 5, user())).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+  });
+
+  it('LLM 失败且已登录：抛 503 且不落库', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse('err', false, 500)),
+    );
+    const { service, sessions } = createService({ OPENAI_API_KEY: 'key' });
+
+    await expect(service.chat('问题', 5, user())).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+  });
+
+  it('成功回答且已登录：落库引用来源并返回新 sessionId', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse('年假 5 天 [2]。')),
+    );
+    const { service, sessions } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+
+    const result = await service.chat('  年假几天  ', 5, user());
+
+    expect(result.sessionId).toBe('session-new');
+    expect(result.answer).toBe('年假 5 天 [2]。');
+    expect(result.sources).toHaveLength(1);
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      undefined,
+      '年假几天',
+      '年假 5 天 [2]。',
+      result.sources,
+    );
+  });
+
+  it('成功回答且已有 sessionId：沿用 appendTurn 返回的会话 id', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse('答案 [1]')),
+    );
+    const { service, sessions } = createService({ OPENAI_API_KEY: 'key' });
+    sessions.appendTurn.mockResolvedValue({ id: 'session-old' });
+
+    const result = await service.chat('问题', 5, user(), 'session-old');
+
+    expect(result.sessionId).toBe('session-old');
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      'session-old',
+      '问题',
+      '答案 [1]',
+      result.sources,
+    );
+  });
+
+  it('成功回答但无 user：不落库且 sessionId 为 null', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse('答案 [1]')),
+    );
+    const { service, sessions } = createService({ OPENAI_API_KEY: 'key' });
+
+    const result = await service.chat('问题');
+
+    expect(result.sessionId).toBeNull();
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 });

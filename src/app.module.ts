@@ -25,6 +25,8 @@ import { StorageModule } from './storage/storage.module.js';
 import { SearchModule } from './search/search.module.js';
 import { GraphModule } from './graph/graph.module.js';
 import { AiModule } from './ai/ai.module.js';
+import { AiSessionEntity } from './ai/entities/ai-session.entity.js';
+import { AiMessageEntity } from './ai/entities/ai-message.entity.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -80,6 +82,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
           UserPermissionEntity,
           TeamEntity,
           TeamMemberEntity,
+          AiSessionEntity,
+          AiMessageEntity,
         ],
         // 表结构由 init-scripts/postgresql/init.sql 管理，禁止 TypeORM 自动改表。
         synchronize: false,

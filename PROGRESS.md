@@ -22,7 +22,7 @@
 
 - [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [x] v12 图谱全景接口 / 建图改进（commit 0175467 · tag learn-v12；任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)）
-- [ ] v13 会话与消息落库
+- [x] v13 会话与消息落库（commit 待提交 · tag learn-v13；任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)）
 - [ ] v14 SSE 流式 + 联网搜索
 
 ## 阶段 D · Agent 与记忆
@@ -41,6 +41,34 @@
 ---
 
 ## 当前任务
+
+**v13 已完成** ✅ — 任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)（commit 待提交 · tag learn-v13）
+
+目标：给 RAG 对话补上会话与消息持久化——新增 `kh_ai_session` /
+`kh_ai_message` 两张表与实体；`ChatSessionService` 提供分页列表 / 新建 /
+重命名 / 删除 / 历史消息 / `appendTurn`（按 userId 归属隔离，别人的或不存在的
+会话统一 404）；`POST /ai/chat` 接收可选 `sessionId` 并在无命中或正常回答
+落库时自动建会话、生成标题、写入一问一答与引用来源；新增 `/ai/sessions`
+5 个 REST 接口，全部要求登录 + `search` 权限。保持 v11 原生 fetch，不引入
+LangChain；响应只新增 `sessionId`，`answer` / `sources` 形状不变。
+
+- [x] T1 表结构与实体（`init.sql` 追加 `kh_ai_session` / `kh_ai_message` + 两个索引；`AiSessionEntity` / `AiMessageEntity` 挂 `bigintTransformer`；已有库应用 DDL 并验证表 / 索引 / 外键）
+- [x] T2 ChatSource 与 DTO（`chat.types.ts` 抽出并重导出；`ChatDto.sessionId` 可选；`Query/Create/UpdateSessionDto` 校验通过，build 通过）
+- [x] T3 ChatSessionService（`pageMine` / `create` / `rename` / `remove` / `listMessages` / `appendTurn` / `getOwned` / `titleFromQuestion`，归属 404、默认标题与 30 字截断、sources 空数组落 null，build 通过）
+- [x] T4 AiChatService 接入落库（`chat(question, topK, user?, sessionId?)`；空白不落库、无命中已登录可落库、无 Key / LLM 失败不落库、返回 `sessionId`；更新既有 spec mock，build 通过）
+- [x] T5 Controller 路由（`chat` 传 `CurrentUser` 与 `sessionId`；新增 GET/POST `/ai/sessions`、GET `/:id/messages`、PATCH/DELETE `/:id`，全部挂 `search` 权限，build 通过）
+- [x] T6 模块与实体注册（`AiModule` providers 加 `ChatSessionService`；`AppModule` entities 注册两个 AI 实体，build 通过）
+- [x] T7 单元测试 + build / lint / test（`chat-session.service.spec.ts` 新增 15 条，`ai-chat.service.spec.ts` 扩展 9 条并更新既有 mock；总数 299/29 全绿；build 通过；lint 仅剩既有 5 条告警）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（167 项断言全通过：鉴权与权限回收/恢复、DTO 校验、CRUD 与跨用户归属、对话落库与自动标题、无命中/无 Key 变体、空白不落库、不存在的 sessionId 404、v7/v10/v11/v12 回归；测试文档软删，ES `kh_chunk`/`kh_document`、Neo4j 节点、活跃文档与会话/消息表归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/stub 进程释放，临时脚本与日志已删；画布 v13 区块与阶段 C 版本行已同步；commit 待提交 / tag learn-v13）
+
+v13 规划要点：
+
+- 会话是私有数据：所有查询带 `{ id, userId }`，管理员无跨用户特权，别人的 / 不存在的会话统一 404；
+- 落库边界：空白问题不落库；检索无命中已登录也落库（无 Key 也可）；有命中但无 Key 先 503 不落库；LLM 失败不落库；
+- 自动标题：默认「新对话」，首次问答空白折叠 + 超 30 字截断加 `…`；手动改名后不再覆盖；
+- 消息顺序 `createdAt ASC, id ASC`；会话列表 `updatedAt DESC` 分页；每次 `appendTurn` 刷新 `updatedAt`；
+- 全部 `/ai/*` 接口复用 `search` 权限，不新增权限种子；参考实现基于 LangChain，学习版保持 v11 原生 fetch；
+- 已知限制：历史消息暂不喂给 LLM、非命中分支 sessionId 校验在检索之后、重命名纯空白可成空串、无事务包裹（详见任务卡 §12）。
 
 **v12 已完成** ✅ — 任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)（commit 0175467 · tag learn-v12）
 

@@ -238,3 +238,28 @@ INSERT INTO kh_team_member (id, team_id, user_id, member_role) VALUES
     (9000000000000000002, 8000000000000000002, 1000000000000000001, 'leader'),
     (9000000000000000003, 8000000000000000002, 1000000000000000003, 'member')
 ON CONFLICT (id) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- v13 AI 会话与消息
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS kh_ai_session (
+    id BIGINT PRIMARY KEY,                          -- 会话 ID（雪花）
+    user_id BIGINT NOT NULL,                        -- 所属用户 → kh_user.id
+    title VARCHAR(80) NOT NULL,                     -- 会话标题
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_kh_ai_session_user_updated
+    ON kh_ai_session(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS kh_ai_message (
+    id BIGINT PRIMARY KEY,                          -- 消息 ID（雪花）
+    session_id BIGINT NOT NULL REFERENCES kh_ai_session(id) ON DELETE CASCADE,
+    role VARCHAR(16) NOT NULL,                      -- user / assistant
+    content TEXT NOT NULL,                          -- 问题或回答正文
+    sources JSONB,                                  -- 回答引用来源快照；无引用为 NULL
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_kh_ai_message_session_id
+    ON kh_ai_message(session_id, created_at);

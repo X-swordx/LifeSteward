@@ -22,4 +22,9 @@ export class ChatDto {
   @Min(1)
   @Max(10)
   topK?: number = 5;
+
+  /** 续聊会话 ID；不传则由后端自动新建会话 */
+  @IsOptional()
+  @IsString()
+  sessionId?: string;
 }
