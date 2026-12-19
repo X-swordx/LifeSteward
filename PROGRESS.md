@@ -21,7 +21,7 @@
 ## 阶段 C · RAG 与对话
 
 - [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
-- [ ] v12 图谱查询/建图改进
+- [x] v12 图谱全景接口 / 建图改进（commit 待提交 · tag learn-v12；任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)）
 - [ ] v13 会话与消息落库
 - [ ] v14 SSE 流式 + 联网搜索
 
@@ -41,6 +41,30 @@
 ---
 
 ## 当前任务
+
+**v12 已完成** ✅ — 任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)（commit 待提交 · tag learn-v12）
+
+目标：补齐前端力导向图需要的图谱全景接口，并修两处建图 / 接入缺口——
+`GET /graph/overview`（文档 + 实体 + 标签节点、三类边、全局统计、关键词 /
+时间 / 实体类型 / docLimit 筛选，全部按 v10 ACL 过滤）；`buildForDocument`
+给文档节点补写 `tags`；`main.ts` 开启 CORS。
+
+- [x] T1 CORS + GraphOverviewDto（`main.ts` 开启 `origin: true, credentials: true`；`GraphOverviewDto` 校验 `docLimit` 1–80、`keyword/entityType/from/to` 可选字符串，build 通过）
+- [x] T2 buildForDocument 文档节点写 tags（MERGE 文档节点 SET `d.tags = $tags`，缺省空串，build 通过）
+- [x] T3 getOverview 入口 / 空结构 / 统计查询（ACL 过滤 stats / entityTypes / topEntities / recentNodes；Neo4j 不可用或异常返回完整空全景，session 在 finally 关闭，build 通过）
+- [x] T4 主文档查询 + keyword 补查 + 节点边装配 + RELATED_TO（`doc:`/`entity:`/`tag:` 节点，`mentions`/`related`/`tagged` 边去重；tags 中英文逗号切分；from/to/entityType/docLimit clamp；keyword 补查命中实体文档；RELATED_TO 仅保留两端均可见的实体，build 通过）
+- [x] T5 GraphController `GET /graph/overview` + scope 传递（类级 `search` 权限，传 `accessFromUser(user)`，build 通过）
+- [x] T6 graph-build.service.spec 扩展（新增 10 条：tags 写入、空全景、ACL 传参、装配去重、clamp/空白归一、keyword 补查、异常关闭 session；总数 275/28 全绿）
+- [x] T7 build / lint / test（build 通过；lint 仅剩 5 条既有 `document.service.ts` 告警；275/275 全绿）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（130 项断言全通过：CORS、参数校验、全景与筛选、ACL、v10/v11 回归、NEO4J_ENABLED=false 降级；7 篇测试文档软删，ES `kh_chunk`/`kh_document`、Neo4j 节点归零，PG 无活跃文档，11 条角色绑定 / 17 权限 / 3 活跃用户基线恢复；USER search 权限临时回收已恢复；3100/3101/stub 进程已释放，临时脚本与日志已删；画布 v12 区块与阶段 C 版本行已同步；commit/tag 待确认）
+
+v12 规划要点：
+
+- 全景接口在 Cypher 侧按 v10 ACL 统一过滤，控制器只传 `DocumentAccessScope`；
+- 节点 id 前缀 `doc:` / `entity:` / `tag:`，边 kind 为 `mentions` / `related` / `tagged`，装配阶段按节点/边键去重；
+- tags 按 `/[,，]/` 切分并去空白；RELATED_TO 仅限当前可见实体集合，最多 400 条；
+- Neo4j 不可用或查询异常返回结构完整的空对象（不是 `[]`），不抛 500；
+- 已知限制：tags 仅在重新发布建图时刷新；并发建图无唯一约束可能产生重复实体（详见任务卡 §12）。
 
 **v11 已完成** ✅ — 任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)（commit 8ac008e · tag learn-v11）
 

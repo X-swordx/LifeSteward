@@ -7,6 +7,12 @@ async function bootstrap() {
     instrument: ObserveInstrument,
   });
 
+  // 前端独立端口（如 localhost:5173）跨域访问；origin: true 反射请求 Origin
+  app.enableCors({
+    origin: true,
+    credentials: true,
+  });
+
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
