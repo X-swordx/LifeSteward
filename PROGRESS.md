@@ -27,7 +27,7 @@
 
 ## 阶段 D · Agent 与记忆
 
-- [x] v15 全链路 ACL（commit 待提交 · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
+- [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [ ] v16 短期/长期记忆 + 查询改写
 - [ ] v17 Agentic RAG 工具循环
 - [ ] v18 图谱与检索调优
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v15 已完成** ✅ — 任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)（commit 待提交 · tag learn-v15）
+**v15 已完成** ✅ — 任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)（commit 5279efe · tag learn-v15）
 
 目标：把文档级 ACL 下沉到检索与对话全链路——`VectorIndexService` 的
 `keywordSearch` / `knnSearch` / `searchHybrid` 接收 `scope?`，`kh_chunk`
@@ -60,7 +60,7 @@ admin + `system:team`；`kh_document` 启动时 `ensureVisibilityMapping` 兜底
 - [x] T5 ES 可见性 mapping 兜底（`SearchIndexService.ensureVisibilityMapping` 启动 `putMapping` 补 `isPublic` / `teamId` / `authorId`，失败仅 warn；复核 `updateVisibility` 链路，build 通过）
 - [x] T6 单元测试（新增 / 更新 `vector-index`、`hybrid-retrieval`、`ai-chat`、`ai-stream`、`team.service`、`search-index` spec；31 个文件 / 344 条全绿）
 - [x] T7 build / lint / test（`pnpm build` 通过；`pnpm lint` 仅剩既有 5 条 `document.service.ts` 告警；`pnpm test` 344 条全绿）
-- [x] T8 E2E / 清理 / PROGRESS / 画布（119 项断言全通过：基线 / 启动、团队接口收敛、测试文档准备、`/rag/search` 块级 ACL 与权限回收、`/ai/chat`、`/ai/chat/stream`、可见性变更实时生效（`/rag/search` / `/search` / `/graph/search`）、回归（文档列表 / 详情、DTO、会话权限、空白 SSE、无 Key 503）、清理与基线；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0；3100/3101/4011 端口释放，临时目录已删；画布 v15 区块与阶段 D 版本行已同步；commit 待提交 · tag learn-v15）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（119 项断言全通过：基线 / 启动、团队接口收敛、测试文档准备、`/rag/search` 块级 ACL 与权限回收、`/ai/chat`、`/ai/chat/stream`、可见性变更实时生效（`/rag/search` / `/search` / `/graph/search`）、回归（文档列表 / 详情、DTO、会话权限、空白 SSE、无 Key 503）、清理与基线；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0；3100/3101/4011 端口释放，临时目录已删；画布 v15 区块与阶段 D 版本行已同步；commit 5279efe · tag learn-v15）
 
 v15 规划要点：
 
