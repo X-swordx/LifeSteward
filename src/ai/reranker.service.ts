@@ -9,6 +9,10 @@ interface DashScopeRerankResponse {
       relevance_score: number;
     }>;
   };
+  results?: Array<{
+    index: number;
+    relevance_score: number;
+  }>;
   message?: string;
   code?: string;
 }
@@ -89,7 +93,7 @@ export class RerankerService {
         return null;
       }
 
-      const results = body.output?.results ?? [];
+      const results = body.output?.results ?? body.results ?? [];
       if (!results.length) {
         this.logger.warn('Rerank 返回空结果，降级为 RRF');
         return null;

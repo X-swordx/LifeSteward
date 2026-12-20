@@ -101,9 +101,60 @@ describe('HybridRetrievalService', () => {
     expect(reranker.rerank).toHaveBeenCalledWith(
       '年假',
       expect.any(Array),
-      2,
+      3,
     );
     expect(result.map((item) => item.chunkId)).toEqual(['c', 'a']);
+  });
+
+  it('默认 RAG_MIN_SCORE=0.4：rerank 全量候选后过滤低分再截断 topK', async () => {
+    const { service, reranker } = createDeps();
+    reranker.rerank.mockResolvedValue([
+      hit('c', 0.9),
+      hit('b', 0.8),
+      hit('a', 0.39),
+    ]);
+
+    const result = await service.retrieve('年假', 5);
+
+    expect(reranker.rerank).toHaveBeenCalledWith('年假', expect.any(Array), 3);
+    expect(result.map((item) => item.chunkId)).toEqual(['c', 'b']);
+  });
+
+  it('重排结果全部低于阈值时返回 []，不回退 RRF', async () => {
+    const { service, reranker } = createDeps();
+    reranker.rerank.mockResolvedValue([hit('a', 0.39), hit('b', 0.1)]);
+
+    await expect(service.retrieve('年假', 2)).resolves.toEqual([]);
+  });
+
+  it('RAG_MIN_SCORE=0 时不按阈值过滤，仍截断 topK', async () => {
+    const { service, reranker } = createDeps({ RAG_MIN_SCORE: '0' });
+    reranker.rerank.mockResolvedValue([
+      hit('c', 0.9),
+      hit('b', 0.2),
+      hit('a', 0),
+    ]);
+
+    const result = await service.retrieve('年假', 2);
+
+    expect(result.map((item) => item.chunkId)).toEqual(['c', 'b']);
+  });
+
+  it('自定义 RAG_MIN_SCORE 生效；非法数字兜底为 0.4', async () => {
+    const custom = createDeps({ RAG_MIN_SCORE: '0.85' });
+    custom.reranker.rerank.mockResolvedValue([
+      hit('a', 0.9),
+      hit('b', 0.8),
+    ]);
+    await expect(custom.service.retrieve('年假', 5)).resolves.toHaveLength(1);
+
+    const invalid = createDeps({ RAG_MIN_SCORE: 'abc' });
+    invalid.reranker.rerank.mockResolvedValue([
+      hit('a', 0.5),
+      hit('b', 0.39),
+    ]);
+    const result = await invalid.service.retrieve('年假', 5);
+    expect(result.map((item) => item.chunkId)).toEqual(['a']);
   });
 
   it('reranker 返回 null 时降级为 fused 前 topK', async () => {

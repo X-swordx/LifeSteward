@@ -64,6 +64,15 @@ export class ChatSessionService {
     });
   }
 
+  /** 仍为默认标题时，用首问覆盖 */
+  async touchTitle(userId: string, id: string, question: string) {
+    const session = await this.getOwned(userId, id);
+    if (session.title === DEFAULT_TITLE) {
+      session.title = this.titleFromQuestion(question);
+    }
+    return this.em.save(session);
+  }
+
   async appendTurn(
     userId: string,
     sessionId: string | undefined,

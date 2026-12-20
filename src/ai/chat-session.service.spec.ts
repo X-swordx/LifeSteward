@@ -302,4 +302,38 @@ describe('ChatSessionService', () => {
     expect(em.create).not.toHaveBeenCalled();
     expect(em.save).not.toHaveBeenCalled();
   });
+  it('touchTitle 默认标题会话用问题标题覆盖并保存', async () => {
+    const { service, em } = createService();
+    const owned = session({ title: '新对话' });
+    em.findOne.mockResolvedValue(owned);
+
+    const result = await service.touchTitle('u-1', 's-1', '  入职  流程  ');
+
+    expect(em.findOne).toHaveBeenCalledWith(AiSessionEntity, {
+      where: { id: 's-1', userId: 'u-1' },
+    });
+    expect(result.title).toBe('入职 流程');
+    expect(em.save).toHaveBeenCalledWith(owned);
+  });
+
+  it('touchTitle 自定义标题会话保持不变', async () => {
+    const { service, em } = createService();
+    const owned = session({ title: '我的标题' });
+    em.findOne.mockResolvedValue(owned);
+
+    const result = await service.touchTitle('u-1', 's-1', '新的问题');
+
+    expect(result.title).toBe('我的标题');
+    expect(em.save).toHaveBeenCalledWith(owned);
+  });
+
+  it('touchTitle 会话不存在或不属于当前用户时抛 404 且不保存', async () => {
+    const { service, em } = createService();
+    em.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.touchTitle('u-1', 's-other', '问题'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(em.save).not.toHaveBeenCalled();
+  });
 });

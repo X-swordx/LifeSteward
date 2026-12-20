@@ -7,11 +7,15 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { AiChatService } from './ai-chat.service.js';
+import { AiStreamService } from './ai-stream.service.js';
 import { ChatSessionService } from './chat-session.service.js';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { ChatDto } from './dto/chat.dto.js';
+import { ChatStreamDto } from './dto/chat-stream.dto.js';
 import { RagSearchDto } from './dto/rag-search.dto.js';
 import {
   CreateSessionDto,
@@ -27,6 +31,7 @@ import { PermissionCode } from '../common/constants/permissions.js';
 export class AiController {
   constructor(
     private readonly aiChat: AiChatService,
+    private readonly aiStream: AiStreamService,
     private readonly retrieval: HybridRetrievalService,
     private readonly sessions: ChatSessionService,
   ) {}
@@ -46,6 +51,17 @@ export class AiController {
   @RequirePermission(PermissionCode.search)
   chat(@Body() dto: ChatDto, @CurrentUser() user: AuthUser) {
     return this.aiChat.chat(dto.content, dto.topK ?? 5, user, dto.sessionId);
+  }
+
+  /** SSE 流式作答：RAG + 原生 function calling（web_search） */
+  @Post('ai/chat/stream')
+  @RequirePermission(PermissionCode.search)
+  streamChat(
+    @Body() dto: ChatStreamDto,
+    @CurrentUser() user: AuthUser,
+    @Res() res: Response,
+  ) {
+    return this.aiStream.streamChat(dto, user, res);
   }
 
   /** 我的会话分页列表 */

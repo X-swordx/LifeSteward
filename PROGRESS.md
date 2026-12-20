@@ -23,7 +23,7 @@
 - [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [x] v12 图谱全景接口 / 建图改进（commit 0175467 · tag learn-v12；任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)）
 - [x] v13 会话与消息落库（commit 4a796f2 · tag learn-v13；任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)）
-- [ ] v14 SSE 流式 + 联网搜索
+- [x] v14 SSE 流式 + 联网搜索（任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)；commit 待提交 · tag learn-v14）
 
 ## 阶段 D · Agent 与记忆
 
@@ -41,6 +41,34 @@
 ---
 
 ## 当前任务
+
+**v14 已完成** ✅ — 任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)（commit 待提交 · tag learn-v14）
+
+目标：在 v13 会话落库之上补齐流式问答与联网搜索——`POST /ai/chat/stream`
+以 SSE（`data: <json>\n\n` + `[DONE]`）输出 start / data-session /
+data-status / data-retrieve / data-sources / source-document / reasoning-* /
+text-* / tool-* / error / finish 事件；复用混合检索与 appendTurn 落库；
+原生 function calling 接入 `web_search` 工具（Bocha），最多 4 轮模型调用；
+`RAG_MIN_SCORE` 默认 0.4 过滤低分召回并兼容 reranker 顶层 `results`；
+不引入 LangChain / AI SDK。
+
+- [x] T1 配置 + ChatSessionService.touchTitle（`.env.example` 增加 `RAG_MIN_SCORE` / `LLM_ENABLE_THINKING` / `BOCHA_*`；`touchTitle` 默认标题覆盖、自定义保留、归属 404，build 通过）
+- [x] T2 RAG_MIN_SCORE + Rerank 兼容（rerank 全量结果先按 `RAG_MIN_SCORE` 过滤再 topK，`0` 不过滤，rerank null 回退 RRF；`RerankerService` 兼容 `output.results` 与顶层 `results`，build 通过）
+- [x] T3 WebSearchService（Bocha `/v1/web-search`，Bearer 鉴权，count 1–10 默认 5；缺失 Key / 非 2xx / 业务异常 / 网络异常 / JSON 异常均返回 `{ query, items, error }` 不抛出；支持可选 `BOCHA_BASE_URL`，build 通过）
+- [x] T4 ChatStreamDto（校验 `messages` / `sessionId` / `topK` / `id`，放行 `trigger` / `messageId`，topK 字符串转换与 1–10 范围，build 通过）
+- [x] T5 AiStreamService（空白问题 / 无 Key 503 / 会话归属 404 前置；SSE 事件协议；检索失败降级空结果；原生上游 SSE 解析、reasoning/content 增量与分片 tool_calls 累积；web_search 循环上限 4 轮与异常降级；`[n]` 引用过滤落库、上游失败不落库，build 通过）
+- [x] T6 Controller 路由与 Module（`POST /ai/chat/stream` 挂 `search` 权限并注入 Express `Response`；`AiModule` 注册 `AiStreamService` / `WebSearchService`，build 通过）
+- [x] T7 单元测试 + build / lint / test（新增 `web-search.service.spec` 8 条、`ai-stream.service.spec` 17 条，扩展 session / retrieval / reranker spec；总数 331 / 31 文件全绿；build 通过；lint 仅剩 5 条既有 `document.service.ts` 告警）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（327 项断言全通过：基线 11、进程 4、登录 6、测试文档准备 14、鉴权与权限 20、DTO 12、SSE 主链路 41、同会话第二轮 15、touchTitle 8、超长标题 3、空白问题 17、跨用户/不存在会话 404 8、工具调用循环 27、无 Bocha Key 9、无 LLM Key 11、上游失败 6、Rerank/minScore 10、回归 40、删除后无命中 27、清理与基线 38；清理后 PG 活跃文档 / 会话 / 消息归零，ES `kh_chunk` / `kh_document` 与 Neo4j 节点归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/3102/4011/4012/4013 端口释放，临时脚本与日志已删；画布 v14 区块与阶段 C 版本行已同步；commit / tag 待用户确认「v14 完成了」后执行）
+
+v14 规划要点：
+
+- 流开始前完成空白问题、无 Key 503、会话归属 404 判断：空白直接 SSE「请输入问题。」且不建会话、不调 LLM；无 Key 返回 503 JSON 不建会话；别人的 / 不存在 sessionId 返回 404 JSON；
+- 事件协议为参考实现子集，思考内容仅通过 reasoning-* 事件转发不落库，正文增量与思考不混入；
+- 原生 function calling：工具参数 JSON 分片累积、最多 4 次模型请求；工具失败 / 非法 JSON / 未知工具降级为 tool output error，模型仍可基于知识库回答；第 4 轮仍返回 tool_calls 时执行工具后停止并落「未能生成回答。」；
+- 落库复用 `appendTurn`：仅在成功结束时写 user + assistant，引用 `[n]` 过滤 sources，无引用 / 越界落 `[]`（DB 为 NULL），上游失败不落库；
+- `RAG_MIN_SCORE` 默认 0.4，rerank 返回 null 时回退 RRF 不受影响；
+- 已知限制：流式未接 ACL（v15）、不处理多轮上下文、客户端断开不 abort 上游、工具循环上限固定、联网结果不入 ChatSource、无心跳、appendTurn 无事务（详见任务卡 §12）。
 
 **v13 已完成** ✅ — 任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)（commit 4a796f2 · tag learn-v13）
 

@@ -121,6 +121,32 @@ describe('RerankerService', () => {
     expect(result?.[0].documentId).toBe('doc-b');
   });
 
+  it('兼容顶层 results 返回体并正常回填重排', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          results: [
+            { index: 0, relevance_score: 0.55 },
+            { index: 1, relevance_score: 0.95 },
+          ],
+        }),
+      ),
+    );
+    const service = new RerankerService(
+      createConfig({ RERANK_API_KEY: 'key' }),
+    );
+
+    const result = await service.rerank(
+      '问题',
+      [candidate('a'), candidate('b')],
+      5,
+    );
+
+    expect(result?.map((hit) => hit.chunkId)).toEqual(['b', 'a']);
+    expect(result?.[0].score).toBe(0.95);
+  });
+
   it('非 2xx 返回 null', async () => {
     vi.stubGlobal(
       'fetch',
