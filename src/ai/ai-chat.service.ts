@@ -74,7 +74,7 @@ export class AiChatService {
       };
     }
 
-    const hits = await this.retrieval.retrieve(trimmed, topK);
+    const hits = await this.retrieval.retrieve(trimmed, topK, user);
     if (!hits.length) {
       const answer = '知识库里没有相关内容。';
       const sources: ChatSource[] = [];

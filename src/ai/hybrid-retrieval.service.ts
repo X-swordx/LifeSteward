@@ -3,6 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { EmbeddingService } from '../pipeline/embedding.service.js';
 import { VectorIndexService } from '../pipeline/vector-index.service.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+import {
+  accessFromUser,
+  type DocumentAccessScope,
+} from '../document/document-access.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 import { RerankerService } from './reranker.service.js';
 
 /**
@@ -29,16 +34,25 @@ export class HybridRetrievalService {
     this.minScore = Number.isFinite(minScore) ? minScore : 0.4;
   }
 
-  async retrieve(query: string, topK = 5): Promise<ChunkHit[]> {
+  async retrieve(
+    query: string,
+    topK = 5,
+    user?: AuthUser,
+  ): Promise<ChunkHit[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
 
     const queryVector = await this.embedQuery(trimmed);
+    const scope: DocumentAccessScope = user
+      ? accessFromUser(user)
+      : { unrestricted: false, userId: '', teamIds: [] };
+
     const fused = await this.vectorIndex.searchHybrid({
       query: trimmed,
       queryVector,
       hybridTopK: this.hybridTopK,
       rrfC: this.rrfC,
+      scope,
     });
 
     if (!fused.length) {

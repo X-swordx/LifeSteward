@@ -27,7 +27,7 @@
 
 ## 阶段 D · Agent 与记忆
 
-- [ ] v15 全链路 ACL
+- [x] v15 全链路 ACL（commit 待提交 · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [ ] v16 短期/长期记忆 + 查询改写
 - [ ] v17 Agentic RAG 工具循环
 - [ ] v18 图谱与检索调优
@@ -41,6 +41,35 @@
 ---
 
 ## 当前任务
+
+**v15 已完成** ✅ — 任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)（commit 待提交 · tag learn-v15）
+
+目标：把文档级 ACL 下沉到检索与对话全链路——`VectorIndexService` 的
+`keywordSearch` / `knnSearch` / `searchHybrid` 接收 `scope?`，`kh_chunk`
+查询走 `bool.filter` / `knn.filter` 块级过滤并补 `is_public` / `author_id` /
+`team_id` mapping；`HybridRetrievalService.retrieve(query, topK, user?)`
+构造 `DocumentAccessScope`（无用户 fail closed 空 scope）；`/rag/search`、
+`/ai/chat`、`/ai/chat/stream` 全部传当前用户；团队接口收敛为
+`GET /teams/mine` 登录可用、`GET /teams/tree` 等管理接口要求
+admin + `system:team`；`kh_document` 启动时 `ensureVisibilityMapping` 兜底。
+
+- [x] T1 VectorIndexService 块级 ACL（`ensureVisibilityMapping` 补 `is_public` / `author_id` / `team_id`；`keywordSearch` 可见性放 `bool.filter`、`knnSearch` 放 `knn.filter`；`searchHybrid` 同时传 `scope`；`unrestricted` 不加过滤，build 通过）
+- [x] T2 HybridRetrievalService user scope（`retrieve(query, topK, user?)` 用 `accessFromUser(user)` 构造 scope，不传 user 时 fail closed 空 scope；rerank / minScore / topK 逻辑不变，build 通过）
+- [x] T3 AI 三入口传当前用户（`AiController.search` 注入 `@CurrentUser()`；`AiChatService.chat` 与 `AiStreamService` 把 user 传到 `retrieve`，build 通过）
+- [x] T4 团队接口收敛（`TeamService.listMine` 返回成员 ∪ 负责人团队并按 `sort` / `createdAt` 排序；`GET /teams/mine` 登录即可；`/teams/tree` 及管理接口统一 admin + `system:team`，匿名 401 / 非管理员 403，build 通过）
+- [x] T5 ES 可见性 mapping 兜底（`SearchIndexService.ensureVisibilityMapping` 启动 `putMapping` 补 `isPublic` / `teamId` / `authorId`，失败仅 warn；复核 `updateVisibility` 链路，build 通过）
+- [x] T6 单元测试（新增 / 更新 `vector-index`、`hybrid-retrieval`、`ai-chat`、`ai-stream`、`team.service`、`search-index` spec；31 个文件 / 344 条全绿）
+- [x] T7 build / lint / test（`pnpm build` 通过；`pnpm lint` 仅剩既有 5 条 `document.service.ts` 告警；`pnpm test` 344 条全绿）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（119 项断言全通过：基线 / 启动、团队接口收敛、测试文档准备、`/rag/search` 块级 ACL 与权限回收、`/ai/chat`、`/ai/chat/stream`、可见性变更实时生效（`/rag/search` / `/search` / `/graph/search`）、回归（文档列表 / 详情、DTO、会话权限、空白 SSE、无 Key 503）、清理与基线；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0；3100/3101/4011 端口释放，临时目录已删；画布 v15 区块与阶段 D 版本行已同步；commit 待提交 · tag learn-v15）
+
+v15 规划要点：
+
+- ACL 单一来源 `src/document/document-access.ts`：`accessFromUser` 中 ADMIN / REVIEWER 为 unrestricted，普通用户按 `isPublic` / `authorId` / `teamIds` 判定；
+- 检索侧 fail closed：无用户上下文时构造空 scope（`userId: ''`, `teamIds: []`），只可能命中 `is_public=true`，不会越权；
+- 块级过滤字段为 snake_case（`is_public` / `author_id` / `team_id`），文档索引为 camelCase（`isPublic` / `authorId` / `teamId`），分别由 `ES_CHUNK_VISIBILITY_FIELDS` / `ES_DOC_VISIBILITY_FIELDS` 提供；
+- 可见性变更沿用 `DocumentService.update` → `pipeline.updateVisibility` 同步刷新 ES 文档、ES 块（`updateByQuery(refresh: true)`）与 Neo4j，三方在 PATCH 返回前已尽力更新；
+- 团队接口：`/teams/mine` 登录可用；`/teams/tree` 不再公开，与其他管理接口一致要求 admin + `system:team`；
+- 已知限制：团队可见性不继承父子关系、索引字段新鲜度依赖同步链路、ES 查询不判断 `doc_status`、历史会话来源不回查 ACL、联网结果不受 ACL 约束、无缓存层（详见任务卡 §12）。
 
 **v14 已完成** ✅ — 任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)（commit 58239ba · tag learn-v14）
 

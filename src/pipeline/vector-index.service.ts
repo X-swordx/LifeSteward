@@ -11,6 +11,12 @@ import type {
   ChunkHit,
   DocumentChunk,
 } from './types/pipeline.types.js';
+import {
+  ES_CHUNK_VISIBILITY_FIELDS,
+  esVisibilityFilter,
+  wrapEsQuery,
+  type DocumentAccessScope,
+} from '../document/document-access.js';
 
 /**
  * ES 向量索引（kh_chunk）。
@@ -270,6 +276,8 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     try {
       const properties: Record<string, estypes.MappingProperty> = {
         is_public: { type: 'boolean' },
+        author_id: { type: 'keyword' },
+        team_id: { type: 'keyword' },
       };
       await this.es.indices.putMapping({
         index: this.index,
@@ -324,7 +332,11 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
    * BM25 关键词检索（document_title^2 + content）。
    * ES 不可用或查询失败返回 []。
    */
-  async keywordSearch(query: string, topK = 20): Promise<ChunkHit[]> {
+  async keywordSearch(
+    query: string,
+    topK = 20,
+    scope?: DocumentAccessScope,
+  ): Promise<ChunkHit[]> {
     if (!this.es) {
       this.logger.warn('跳过关键词检索（ES 不可用）');
       return [];
@@ -333,17 +345,23 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     if (!trimmed) return [];
 
     const k = this.clampTopK(topK);
+    const vis = scope
+      ? esVisibilityFilter(scope, ES_CHUNK_VISIBILITY_FIELDS)
+      : null;
     try {
       const response = await this.es.search({
         index: this.index,
         size: k,
-        query: {
-          multi_match: {
-            query: trimmed,
-            fields: ['document_title^2', 'content'],
-            ...(this.ikEnabled ? { analyzer: 'ik_smart' } : {}),
+        query: wrapEsQuery(
+          {
+            multi_match: {
+              query: trimmed,
+              fields: ['document_title^2', 'content'],
+              ...(this.ikEnabled ? { analyzer: 'ik_smart' } : {}),
+            },
           },
-        },
+          vis,
+        ) as estypes.QueryDslQueryContainer,
         _source: [
           'chunk_id',
           'document_id',
@@ -360,7 +378,11 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** kNN 检索知识块（cosine）；ES 不可用或索引为空时返回 [] */
-  async knnSearch(queryVector: number[], topK = 20): Promise<ChunkHit[]> {
+  async knnSearch(
+    queryVector: number[],
+    topK = 20,
+    scope?: DocumentAccessScope,
+  ): Promise<ChunkHit[]> {
     if (!this.es) {
       this.logger.warn('跳过向量检索（ES 不可用）');
       return [];
@@ -368,16 +390,22 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     if (!queryVector.length) return [];
 
     const k = this.clampTopK(topK);
+    const vis = scope
+      ? esVisibilityFilter(scope, ES_CHUNK_VISIBILITY_FIELDS)
+      : null;
     try {
+      const knn: estypes.KnnSearch = {
+        field: 'embedding',
+        query_vector: queryVector,
+        k,
+        num_candidates: Math.max(k * 10, 50),
+      };
+      if (vis) knn.filter = vis as estypes.QueryDslQueryContainer;
+
       const response = await this.es.search({
         index: this.index,
         size: k,
-        knn: {
-          field: 'embedding',
-          query_vector: queryVector,
-          k,
-          num_candidates: Math.max(k * 10, 50),
-        },
+        knn,
         _source: [
           'chunk_id',
           'document_id',
@@ -402,14 +430,15 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
     queryVector?: number[] | null;
     hybridTopK?: number;
     rrfC?: number;
+    scope?: DocumentAccessScope;
   }): Promise<ChunkHit[]> {
     const hybridTopK = this.clampTopK(params.hybridTopK ?? 20);
     const rrfC = params.rrfC && params.rrfC > 0 ? params.rrfC : 60;
 
     const [keywordHits, vectorHits] = await Promise.all([
-      this.keywordSearch(params.query, hybridTopK),
+      this.keywordSearch(params.query, hybridTopK, params.scope),
       params.queryVector?.length
-        ? this.knnSearch(params.queryVector, hybridTopK)
+        ? this.knnSearch(params.queryVector, hybridTopK, params.scope)
         : Promise.resolve([] as ChunkHit[]),
     ]);
 

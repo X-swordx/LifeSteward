@@ -322,6 +322,19 @@ describe('AiChatService', () => {
     );
   });
 
+  it('chat(..., user)：retrieve 收到当前用户作为第三个参数', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse('答案 [1]')),
+    );
+    const { service, retrieval } = createService({ OPENAI_API_KEY: 'key' });
+    const currentUser = user();
+
+    await service.chat('问题', 5, currentUser);
+
+    expect(retrieval.retrieve).toHaveBeenCalledWith('问题', 5, currentUser);
+  });
+
   it('成功回答但无 user：不落库且 sessionId 为 null', async () => {
     vi.stubGlobal(
       'fetch',

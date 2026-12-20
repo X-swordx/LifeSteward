@@ -5,6 +5,7 @@ import type { EmbeddingService } from '../pipeline/embedding.service.js';
 import type { VectorIndexService } from '../pipeline/vector-index.service.js';
 import type { RerankerService } from './reranker.service.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+import type { AuthUser } from '../auth/auth-user.interface.js';
 
 function createConfig(values: Record<string, string> = {}): ConfigService {
   return {
@@ -50,7 +51,7 @@ describe('HybridRetrievalService', () => {
     expect(vectorIndex.searchHybrid).not.toHaveBeenCalled();
   });
 
-  it('默认配置透传 hybridTopK=20、rrfC=60', async () => {
+  it('默认配置透传 hybridTopK=20、rrfC=60，未传 user 时 fail closed', async () => {
     const { service, vectorIndex } = createDeps();
 
     await service.retrieve(' 年假 ', 3);
@@ -60,7 +61,54 @@ describe('HybridRetrievalService', () => {
       queryVector: [0.1, 0.2],
       hybridTopK: 20,
       rrfC: 60,
+      scope: { unrestricted: false, userId: '', teamIds: [] },
     });
+  });
+
+  it('普通用户：scope 来自 accessFromUser（userId + teamIds）', async () => {
+    const { service, vectorIndex } = createDeps();
+    const user: AuthUser = {
+      userId: 'user-1',
+      username: 'user',
+      roles: ['ROLE_USER'],
+      permissions: ['search'],
+      teamIds: ['team-1'],
+    };
+
+    await service.retrieve('年假', 5, user);
+
+    expect(vectorIndex.searchHybrid).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { unrestricted: false, userId: 'user-1', teamIds: ['team-1'] },
+      }),
+    );
+  });
+
+  it('admin / reviewer：scope.unrestricted=true', async () => {
+    const { service, vectorIndex } = createDeps();
+    for (const role of ['ROLE_ADMIN', 'ROLE_REVIEWER']) {
+      const user: AuthUser = {
+        userId: 'u-1',
+        username: role,
+        roles: [role],
+        permissions: ['search'],
+        teamIds: [],
+      };
+      await service.retrieve('年假', 5, user);
+    }
+
+    expect(vectorIndex.searchHybrid).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        scope: { unrestricted: true, userId: 'u-1', teamIds: [] },
+      }),
+    );
+    expect(vectorIndex.searchHybrid).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        scope: { unrestricted: true, userId: 'u-1', teamIds: [] },
+      }),
+    );
   });
 
   it('环境变量覆盖 hybridTopK 与 rrfC', async () => {

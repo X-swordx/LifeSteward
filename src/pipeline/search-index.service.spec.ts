@@ -11,6 +11,9 @@ function createService() {
   const es = {
     search: vi.fn(),
     update: vi.fn(async () => undefined),
+    indices: {
+      putMapping: vi.fn(async () => undefined),
+    },
   };
   // 绕过 onModuleInit，直接注入 ES client
   (service as unknown as { es: unknown }).es = es;
@@ -199,5 +202,35 @@ describe('SearchIndexService.updateVisibility', () => {
       authorId: null,
     });
     expect(es.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('SearchIndexService.ensureVisibilityMapping', () => {
+  it('putMapping 补 isPublic / teamId / authorId 三字段', async () => {
+    const { service, es } = createService();
+
+    await (
+      service as unknown as { ensureVisibilityMapping: () => Promise<void> }
+    ).ensureVisibilityMapping();
+
+    expect(es.indices.putMapping).toHaveBeenCalledWith({
+      index: 'kh_document',
+      properties: {
+        isPublic: { type: 'boolean' },
+        teamId: { type: 'keyword' },
+        authorId: { type: 'keyword' },
+      },
+    });
+  });
+
+  it('putMapping 失败只 warn，不抛错', async () => {
+    const { service, es } = createService();
+    es.indices.putMapping.mockRejectedValueOnce(new Error('es down'));
+
+    await expect(
+      (
+        service as unknown as { ensureVisibilityMapping: () => Promise<void> }
+      ).ensureVisibilityMapping(),
+    ).resolves.toBeUndefined();
   });
 });

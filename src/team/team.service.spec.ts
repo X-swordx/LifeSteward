@@ -296,6 +296,31 @@ describe('TeamService', () => {
     expect(teamRepo.find).toHaveBeenCalledTimes(1);
   });
 
+  it('listMine：无团队返回 []，不再查团队列表', async () => {
+    const { service, teamRepo, memberQb } = createService();
+    memberQb.getRawMany.mockResolvedValue([]);
+    teamRepo.find.mockResolvedValueOnce([]);
+
+    await expect(service.listMine('user-1')).resolves.toEqual([]);
+    expect(teamRepo.find).toHaveBeenCalledTimes(1);
+  });
+
+  it('listMine：返回可访问团队并按 sort / createdAt 排序', async () => {
+    const { service, teamRepo, memberQb } = createService();
+    memberQb.getRawMany.mockResolvedValue([{ teamId: '80001' }]);
+    const team = makeTeam({ id: '80001' });
+    teamRepo.find
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: '80001' }])
+      .mockResolvedValueOnce([team]);
+
+    await expect(service.listMine('user-1')).resolves.toEqual([team]);
+    expect(teamRepo.find).toHaveBeenLastCalledWith({
+      where: { id: expect.anything(), deleted: false },
+      order: { sort: 'ASC', createdAt: 'ASC' },
+    });
+  });
+
   it('listMembers：join 未删除用户并输出驼峰字段', async () => {
     const { service, teamRepo, memberQb } = createService();
     teamRepo.findOne.mockResolvedValue(makeTeam());

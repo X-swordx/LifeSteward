@@ -151,7 +151,7 @@ export class AiStreamService {
 
       let hits: ChunkHit[] = [];
       try {
-        hits = await this.retrieval.retrieve(question, dto.topK ?? 5);
+        hits = await this.retrieval.retrieve(question, dto.topK ?? 5, user);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(`RAG 检索失败：${message}`);

@@ -61,6 +61,7 @@ export class SearchIndexService implements OnModuleInit, OnModuleDestroy {
       );
 
       await this.ensureIndex();
+      await this.ensureVisibilityMapping();
     } catch (error) {
       const message = this.errorMessage(error);
       this.logger.warn(`ES 不可用，搜索索引写入将跳过：${message}`);
@@ -271,6 +272,24 @@ export class SearchIndexService implements OnModuleInit, OnModuleDestroy {
       // 搜索是读接口：基础设施故障时「搜不到」比整页 500 更友好
       this.logger.warn(`搜索查询失败：${this.errorMessage(error)}`);
       return { items: [], total: 0, page, pageSize };
+    }
+  }
+
+  /** 已有索引补可见性字段（旧 mapping 没有 isPublic / teamId / authorId） */
+  private async ensureVisibilityMapping(): Promise<void> {
+    if (!this.es) return;
+    try {
+      await this.es.indices.putMapping({
+        index: ES_DOCUMENT_INDEX,
+        properties: {
+          isPublic: { type: 'boolean' },
+          teamId: { type: 'keyword' },
+          authorId: { type: 'keyword' },
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`kh_document 可见性 mapping 更新失败：${message}`);
     }
   }
 

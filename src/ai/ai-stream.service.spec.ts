@@ -247,7 +247,7 @@ describe('AiStreamService', () => {
       res,
     );
 
-    expect(retrieval.retrieve).toHaveBeenCalledWith('新问题', 5);
+    expect(retrieval.retrieve).toHaveBeenCalledWith('新问题', 5, user());
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       's-new',
@@ -298,7 +298,11 @@ describe('AiStreamService', () => {
     expect(sessions.create).toHaveBeenCalledWith('u-1', {
       title: `${'字'.repeat(30)}…`,
     });
-    expect(retrieval.retrieve).toHaveBeenCalledWith('字'.repeat(31), 3);
+    expect(retrieval.retrieve).toHaveBeenCalledWith(
+      '字'.repeat(31),
+      3,
+      user(),
+    );
     const { events, types } = sseEvents(chunks);
     expect(events[1]).toEqual({
       type: 'data-session',

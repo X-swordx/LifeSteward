@@ -58,6 +58,16 @@ export class TeamService {
     return teams.map((row) => String(row.id));
   }
 
+  /** 当前用户所在团队（含担任负责人的），登录即可；无团队返回 [] */
+  async listMine(userId: string): Promise<TeamEntity[]> {
+    const ids = await this.listAccessibleTeamIds(userId);
+    if (!ids.length) return [];
+    return this.teamRepo.find({
+      where: { id: In(ids), deleted: false },
+      order: { sort: 'ASC', createdAt: 'ASC' },
+    });
+  }
+
   async create(dto: CreateTeamDto): Promise<TeamEntity> {
     const team = this.teamRepo.create({
       id: nextSnowflakeId(),

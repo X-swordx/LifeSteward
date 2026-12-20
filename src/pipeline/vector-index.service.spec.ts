@@ -11,6 +11,8 @@ function createConfig(): ConfigService {
 
 interface EsMock {
   search: ReturnType<typeof vi.fn>;
+  indices?: { putMapping: ReturnType<typeof vi.fn> };
+  updateByQuery?: ReturnType<typeof vi.fn>;
 }
 
 function createService(options?: { ikEnabled?: boolean; es?: EsMock }) {
@@ -237,5 +239,165 @@ describe('VectorIndexService 检索方法', () => {
     expect(keywordHits.map((hit) => hit.chunkId)).toEqual(originalOrder);
     expect(fused[0].chunkId).toBe('high');
     expect(fused[1].chunkId).toBe('low');
+  });
+});
+
+describe('VectorIndexService 块级 ACL', () => {
+  it('keywordSearch：普通用户 scope 把可见性放进 bool.filter', async () => {
+    const search = vi.fn().mockResolvedValue(esResponse([]));
+    const { service } = createService({ es: { search } });
+    const scope = {
+      unrestricted: false,
+      userId: 'user-1',
+      teamIds: ['team-1'],
+    };
+
+    await service.keywordSearch('年假', 5, scope);
+
+    const args = search.mock.calls[0][0] as {
+      query: {
+        bool: {
+          must: Array<{ multi_match: Record<string, unknown> }>;
+          filter: Array<Record<string, unknown>>;
+        };
+      };
+    };
+    expect(args.query.bool.must[0].multi_match).toEqual({
+      query: '年假',
+      fields: ['document_title^2', 'content'],
+    });
+    expect(args.query.bool.filter[0]).toEqual({
+      bool: {
+        should: [
+          { term: { is_public: true } },
+          { term: { author_id: 'user-1' } },
+          { terms: { team_id: ['team-1'] } },
+        ],
+        minimum_should_match: 1,
+      },
+    });
+  });
+
+  it('keywordSearch：无团队 scope 不含 terms；unrestricted 不包 bool', async () => {
+    const search = vi.fn().mockResolvedValue(esResponse([]));
+    const { service } = createService({ es: { search } });
+
+    await service.keywordSearch('年假', 5, {
+      unrestricted: false,
+      userId: 'user-1',
+      teamIds: [],
+    });
+    const noTeam = search.mock.calls[0][0] as {
+      query: {
+        bool: {
+          filter: Array<{ bool: { should: unknown[] } }>;
+        };
+      };
+    };
+    expect(noTeam.query.bool.filter[0].bool.should).toEqual([
+      { term: { is_public: true } },
+      { term: { author_id: 'user-1' } },
+    ]);
+
+    await service.keywordSearch('年假', 5, {
+      unrestricted: true,
+      userId: 'admin-1',
+      teamIds: [],
+    });
+    const unrestricted = search.mock.calls[1][0] as {
+      query: Record<string, unknown>;
+    };
+    expect(unrestricted.query).not.toHaveProperty('bool');
+    expect(unrestricted.query).toHaveProperty('multi_match');
+  });
+
+  it('knnSearch：普通用户加 knn.filter，unrestricted 不加', async () => {
+    const search = vi.fn().mockResolvedValue(esResponse([]));
+    const { service } = createService({ es: { search } });
+
+    await service.knnSearch([0.1], 5, {
+      unrestricted: false,
+      userId: 'user-1',
+      teamIds: ['team-1'],
+    });
+    const filtered = search.mock.calls[0][0] as {
+      knn: { filter?: Record<string, unknown> };
+    };
+    expect(filtered.knn.filter).toEqual({
+      bool: {
+        should: [
+          { term: { is_public: true } },
+          { term: { author_id: 'user-1' } },
+          { terms: { team_id: ['team-1'] } },
+        ],
+        minimum_should_match: 1,
+      },
+    });
+
+    await service.knnSearch([0.1], 5, {
+      unrestricted: true,
+      userId: 'admin-1',
+      teamIds: [],
+    });
+    const unrestricted = search.mock.calls[1][0] as {
+      knn: Record<string, unknown>;
+    };
+    expect(unrestricted.knn).not.toHaveProperty('filter');
+  });
+
+  it('searchHybrid：同一个 scope 透传给关键词与向量两路', async () => {
+    const { service } = createService();
+    const keywordSpy = vi
+      .spyOn(service, 'keywordSearch')
+      .mockResolvedValue([]);
+    const knnSpy = vi.spyOn(service, 'knnSearch').mockResolvedValue([]);
+    const scope = {
+      unrestricted: false,
+      userId: 'user-1',
+      teamIds: ['team-1'],
+    };
+
+    await service.searchHybrid({
+      query: 'q',
+      queryVector: [0.1],
+      hybridTopK: 10,
+      scope,
+    });
+
+    expect(keywordSpy).toHaveBeenCalledWith('q', 10, scope);
+    expect(knnSpy).toHaveBeenCalledWith([0.1], 10, scope);
+  });
+
+  it('ensureVisibilityMapping：putMapping 补 is_public / author_id / team_id', async () => {
+    const putMapping = vi.fn().mockResolvedValue(undefined);
+    const { service } = createService({
+      es: { search: vi.fn(), indices: { putMapping } },
+    });
+
+    await (
+      service as unknown as { ensureVisibilityMapping: () => Promise<void> }
+    ).ensureVisibilityMapping();
+
+    expect(putMapping).toHaveBeenCalledWith({
+      index: 'kh_chunk',
+      properties: {
+        is_public: { type: 'boolean' },
+        author_id: { type: 'keyword' },
+        team_id: { type: 'keyword' },
+      },
+    });
+  });
+
+  it('ensureVisibilityMapping：putMapping 失败只 warn 不抛出', async () => {
+    const putMapping = vi.fn().mockRejectedValue(new Error('es down'));
+    const { service } = createService({
+      es: { search: vi.fn(), indices: { putMapping } },
+    });
+
+    await expect(
+      (
+        service as unknown as { ensureVisibilityMapping: () => Promise<void> }
+      ).ensureVisibilityMapping(),
+    ).resolves.toBeUndefined();
   });
 });
