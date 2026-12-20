@@ -7,6 +7,10 @@ import type { Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiStreamService } from './ai-stream.service.js';
 import type { ChatSessionService } from './chat-session.service.js';
+import type { ChatShortMemoryService } from './chat-short-memory.service.js';
+import type { ChatLongMemoryService } from './chat-long-memory.service.js';
+import type { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
+import type { WorkingMessage } from './chat-memory.util.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import type { WebSearchService } from './web-search.service.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
@@ -57,6 +61,7 @@ function createDeps(opts?: {
     touchTitle: vi.fn().mockResolvedValue({ id: 's-old' }),
     create: vi.fn().mockResolvedValue({ id: 's-new' }),
     appendTurn: vi.fn().mockResolvedValue({ id: 's-new' }),
+    listRecentMessages: vi.fn().mockResolvedValue([]),
   };
   const webSearch = {
     search: vi.fn().mockResolvedValue({
@@ -70,13 +75,41 @@ function createDeps(opts?: {
       ],
     }),
   };
+  const shortMemory = {
+    windowSize: 20,
+    tryLoad: vi.fn().mockResolvedValue(null),
+    save: vi.fn().mockResolvedValue(undefined),
+    appendTurn: vi.fn().mockResolvedValue(undefined),
+  };
+  const longMemory = {
+    search: vi.fn().mockResolvedValue({ user: [], session: [] }),
+    buildSystemMessage: vi.fn().mockReturnValue(null),
+    rememberTurn: vi.fn().mockResolvedValue(undefined),
+  };
+  const queryRewrite = {
+    rewrite: vi.fn(async (question: string) => ({
+      query: question,
+      needRetrieve: true,
+    })),
+  };
   const service = new AiStreamService(
     createConfig(values),
     retrieval as unknown as HybridRetrievalService,
     sessions as unknown as ChatSessionService,
     webSearch as unknown as WebSearchService,
+    shortMemory as unknown as ChatShortMemoryService,
+    longMemory as unknown as ChatLongMemoryService,
+    queryRewrite as unknown as ChatQueryRewriteService,
   );
-  return { service, retrieval, sessions, webSearch };
+  return {
+    service,
+    retrieval,
+    sessions,
+    webSearch,
+    shortMemory,
+    longMemory,
+    queryRewrite,
+  };
 }
 
 function createRes() {
@@ -795,5 +828,276 @@ describe('AiStreamService', () => {
     const { types } = sseEvents(chunks);
     expect(types).not.toContain('error');
     expect(types.slice(-2)).toEqual(['finish', '[DONE]']);
+  });
+
+  it('有历史：先发 rewrite 状态再发 retrieve 状态，改写 query 用于检索与 data-retrieve', async () => {
+    const history: WorkingMessage[] = [
+      { role: 'user', content: '出差五千谁加签' },
+      { role: 'assistant', content: '总监 [1]' },
+    ];
+    const { service, retrieval, sessions, shortMemory, longMemory, queryRewrite } =
+      createDeps();
+    shortMemory.tryLoad.mockResolvedValue(history);
+    queryRewrite.rewrite.mockResolvedValue({
+      query: '出差五千找谁加签',
+      needRetrieve: true,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(textStream({ content: '找总监 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+    const currentUser = user();
+
+    await service.streamChat(
+      dto(
+        [{ role: 'user', parts: [{ type: 'text', text: '那这个找谁？' }] }],
+        { sessionId: 's-old', topK: 3 },
+      ),
+      currentUser,
+      res,
+    );
+
+    expect(shortMemory.tryLoad).toHaveBeenCalledWith('u-1', 's-old');
+    expect(sessions.listRecentMessages).not.toHaveBeenCalled();
+    expect(queryRewrite.rewrite).toHaveBeenCalledWith('那这个找谁？', history);
+    expect(retrieval.retrieve).toHaveBeenCalledWith(
+      '出差五千找谁加签',
+      3,
+      currentUser,
+    );
+    expect(longMemory.search).toHaveBeenCalledWith(
+      'u-1',
+      's-old',
+      '出差五千找谁加签',
+    );
+
+    const { types, events } = sseEvents(chunks);
+    expect(types.slice(0, 6)).toEqual([
+      'start',
+      'data-session',
+      'data-status',
+      'data-status',
+      'data-retrieve',
+      'data-sources',
+    ]);
+    const statuses = events
+      .filter((e) => e !== '[DONE]' && e.type === 'data-status')
+      .map((e) => (e as { data: { stage: string } }).data.stage);
+    expect(statuses).toEqual(['rewrite', 'retrieve']);
+    const retrieveEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-retrieve',
+    ) as { data: { query: string } };
+    expect(retrieveEvent.data.query).toBe('出差五千找谁加签');
+
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    expect(body.messages[1].content).toBe('出差五千谁加签');
+    expect(body.messages[2].content).toBe('总监 [1]');
+    expect(body.messages[3].content).toContain('用户问题：那这个找谁？');
+
+    expect(shortMemory.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-old',
+      history,
+      '那这个找谁？',
+      '找总监 [1]。',
+    );
+    expect(longMemory.rememberTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-old',
+      '那这个找谁？',
+      '找总监 [1]。',
+    );
+  });
+
+  it('Redis miss：从数据库回填短记忆并带入上下文', async () => {
+    const { service, sessions, shortMemory } = createDeps();
+    sessions.listRecentMessages.mockResolvedValue([
+      { role: 'user', content: '旧问题' },
+      { role: 'assistant', content: '旧回答' },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(textStream({ content: '新回答 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = createRes();
+
+    await service.streamChat(
+      dto(
+        [{ role: 'user', parts: [{ type: 'text', text: '新问题' }] }],
+        { sessionId: 's-old' },
+      ),
+      user(),
+      res,
+    );
+
+    expect(sessions.listRecentMessages).toHaveBeenCalledWith('u-1', 's-old', 20);
+    expect(shortMemory.save).toHaveBeenCalledWith('u-1', 's-old', [
+      { role: 'user', content: '旧问题' },
+      { role: 'assistant', content: '旧回答' },
+    ]);
+    expect(shortMemory.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-old',
+      [
+        { role: 'user', content: '旧问题' },
+        { role: 'assistant', content: '旧回答' },
+      ],
+      '新问题',
+      '新回答 [1]。',
+    );
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+    ]);
+  });
+
+  it('改写 needRetrieve=false：无 retrieve 状态、不检索、prompt 无无召回提示', async () => {
+    const history: WorkingMessage[] = [
+      { role: 'user', content: '之前的问题' },
+      { role: 'assistant', content: '之前的回答' },
+    ];
+    const { service, retrieval, shortMemory, queryRewrite } = createDeps();
+    shortMemory.tryLoad.mockResolvedValue(history);
+    queryRewrite.rewrite.mockResolvedValue({
+      query: '好的谢谢',
+      needRetrieve: false,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(textStream({ content: '不客气。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(
+      dto(
+        [{ role: 'user', parts: [{ type: 'text', text: '好的谢谢' }] }],
+        { sessionId: 's-old' },
+      ),
+      user(),
+      res,
+    );
+
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    const { types, events } = sseEvents(chunks);
+    expect(types).toContain('data-status');
+    expect(
+      events
+        .filter((e) => e !== '[DONE]' && e.type === 'data-status')
+        .map((e) => (e as { data: { stage: string } }).data.stage),
+    ).toEqual(['rewrite']);
+    const retrieveEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-retrieve',
+    ) as { data: { query: string; items: unknown[] } };
+    expect(retrieveEvent.data).toEqual({ query: '好的谢谢', items: [] });
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.at(-1)?.content).toBe('用户问题：好的谢谢');
+    expect(body.messages.at(-1)?.content).not.toContain('没有召回');
+  });
+
+  it('长期记忆命中：LLM messages 顺序为 system → 记忆块 → 历史 → user', async () => {
+    const history: WorkingMessage[] = [
+      { role: 'user', content: '我是成都研发后端' },
+    ];
+    const { service, shortMemory, longMemory } = createDeps();
+    shortMemory.tryLoad.mockResolvedValue(history);
+    longMemory.search.mockResolvedValue({
+      user: ['用户是成都研发后端'],
+      session: ['本轮看差旅'],
+    });
+    longMemory.buildSystemMessage.mockReturnValue('记忆块');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(textStream({ content: '回答 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = createRes();
+
+    await service.streamChat(
+      dto(
+        [{ role: 'user', parts: [{ type: 'text', text: '问题' }] }],
+        { sessionId: 's-old' },
+      ),
+      user(),
+      res,
+    );
+
+    expect(longMemory.buildSystemMessage).toHaveBeenCalledWith({
+      user: ['用户是成都研发后端'],
+      session: ['本轮看差旅'],
+    });
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.map((m) => m.role)).toEqual([
+      'system',
+      'system',
+      'user',
+      'user',
+    ]);
+    expect(body.messages[1].content).toBe('记忆块');
+    expect(body.messages[2].content).toBe('我是成都研发后端');
+  });
+
+  it('落库失败：短记忆不写、rememberTurn 仍触发、SSE 正常结束', async () => {
+    const { service, sessions, shortMemory, longMemory } = createDeps();
+    sessions.appendTurn.mockRejectedValue(new Error('db down'));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(textStream({ content: '回答 [1]。' })),
+    );
+    const { res, chunks } = createRes();
+
+    await service.streamChat(
+      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
+      user(),
+      res,
+    );
+
+    expect(shortMemory.appendTurn).not.toHaveBeenCalled();
+    expect(longMemory.rememberTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-new',
+      '问题',
+      '回答 [1]。',
+    );
+    const { types } = sseEvents(chunks);
+    expect(types.slice(-2)).toEqual(['finish', '[DONE]']);
+  });
+
+  it('上游失败：不写短记忆与长期记忆', async () => {
+    const { service, shortMemory, longMemory } = createDeps();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        text: vi.fn().mockResolvedValue('upstream error'),
+      } as unknown as Response),
+    );
+    const { res } = createRes();
+
+    await service.streamChat(
+      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
+      user(),
+      res,
+    );
+
+    expect(shortMemory.appendTurn).not.toHaveBeenCalled();
+    expect(longMemory.rememberTurn).not.toHaveBeenCalled();
   });
 });

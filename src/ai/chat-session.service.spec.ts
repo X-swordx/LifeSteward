@@ -2,6 +2,8 @@ import { NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatSessionService } from './chat-session.service.js';
+import type { ChatShortMemoryService } from './chat-short-memory.service.js';
+import type { ChatLongMemoryService } from './chat-long-memory.service.js';
 import { AiMessageEntity } from './entities/ai-message.entity.js';
 import { AiSessionEntity } from './entities/ai-session.entity.js';
 import type { ChatSource } from './chat.types.js';
@@ -19,8 +21,14 @@ function createEm() {
 
 function createService() {
   const em = createEm();
-  const service = new ChatSessionService(em as unknown as EntityManager);
-  return { service, em };
+  const shortMemory = { clear: vi.fn().mockResolvedValue(undefined) };
+  const longMemory = { clearSession: vi.fn().mockResolvedValue(undefined) };
+  const service = new ChatSessionService(
+    em as unknown as EntityManager,
+    shortMemory as unknown as ChatShortMemoryService,
+    longMemory as unknown as ChatLongMemoryService,
+  );
+  return { service, em, shortMemory, longMemory };
 }
 
 function source(index = 1): ChatSource {
@@ -128,8 +136,8 @@ describe('ChatSessionService', () => {
     expect(em.save).not.toHaveBeenCalled();
   });
 
-  it('remove 先删消息再删会话并返回已删除', async () => {
-    const { service, em } = createService();
+  it('remove 先删消息再删会话，并清理短期记忆与会话层长期记忆', async () => {
+    const { service, em, shortMemory, longMemory } = createService();
     em.findOne.mockResolvedValue(session());
 
     await expect(service.remove('u-1', 's-1')).resolves.toEqual({
@@ -141,16 +149,20 @@ describe('ChatSessionService', () => {
     expect(em.delete).toHaveBeenNthCalledWith(2, AiSessionEntity, {
       id: 's-1',
     });
+    expect(shortMemory.clear).toHaveBeenCalledWith('u-1', 's-1');
+    expect(longMemory.clearSession).toHaveBeenCalledWith('u-1', 's-1');
   });
 
   it('remove 会话不存在时抛 404 且不执行删除', async () => {
-    const { service, em } = createService();
+    const { service, em, shortMemory, longMemory } = createService();
     em.findOne.mockResolvedValue(null);
 
     await expect(service.remove('u-1', 's-other')).rejects.toBeInstanceOf(
       NotFoundException,
     );
     expect(em.delete).not.toHaveBeenCalled();
+    expect(shortMemory.clear).not.toHaveBeenCalled();
+    expect(longMemory.clearSession).not.toHaveBeenCalled();
   });
 
   it('listMessages 先校验归属，再按 createdAt/id 升序查消息', async () => {
@@ -176,6 +188,56 @@ describe('ChatSessionService', () => {
     await expect(service.listMessages('u-1', 's-other')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+    expect(em.find).not.toHaveBeenCalled();
+  });
+
+  it('listRecentMessages 校验归属，倒序取最近 N 条后反转成时间正序', async () => {
+    const { service, em } = createService();
+    em.findOne.mockResolvedValue(session());
+    em.find.mockResolvedValue([
+      { id: 'm-5', role: 'assistant' },
+      { id: 'm-4', role: 'user' },
+      { id: 'm-3', role: 'assistant' },
+    ]);
+
+    const rows = await service.listRecentMessages('u-1', 's-1', 3);
+
+    expect(em.findOne).toHaveBeenCalledWith(AiSessionEntity, {
+      where: { id: 's-1', userId: 'u-1' },
+    });
+    expect(em.find).toHaveBeenCalledWith(AiMessageEntity, {
+      where: { sessionId: 's-1' },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: 3,
+    });
+    expect(rows.map((row: { id: string }) => row.id)).toEqual([
+      'm-3',
+      'm-4',
+      'm-5',
+    ]);
+  });
+
+  it('listRecentMessages limit < 1 时至少取 1 条', async () => {
+    const { service, em } = createService();
+    em.findOne.mockResolvedValue(session());
+    em.find.mockResolvedValue([]);
+
+    await service.listRecentMessages('u-1', 's-1', 0);
+
+    expect(em.find).toHaveBeenCalledWith(AiMessageEntity, {
+      where: { sessionId: 's-1' },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: 1,
+    });
+  });
+
+  it('listRecentMessages 访问别人的会话抛 404 且不查询消息', async () => {
+    const { service, em } = createService();
+    em.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.listRecentMessages('u-1', 's-other', 10),
+    ).rejects.toBeInstanceOf(NotFoundException);
     expect(em.find).not.toHaveBeenCalled();
   });
 

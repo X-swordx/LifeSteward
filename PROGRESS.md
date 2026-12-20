@@ -28,7 +28,7 @@
 ## 阶段 D · Agent 与记忆
 
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
-- [ ] v16 短期/长期记忆 + 查询改写
+- [x] v16 短期/长期记忆 + 查询改写（commit 待提交 · tag 待创建；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
 - [ ] v17 Agentic RAG 工具循环
 - [ ] v18 图谱与检索调优
 
@@ -41,6 +41,32 @@
 ---
 
 ## 当前任务
+
+**v16 已完成** ✅ — 任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)（commit 待提交 · tag 待创建）
+
+目标：给 RAG 对话补上三层上下文能力——短期记忆（Redis 热窗口，miss 时从
+Postgres 最近消息回填）、查询改写（有历史时用 LLM 把追问改写成独立检索
+query 并判断是否需要检索，失败 / 无 Key 回退原问题）、长期记忆（Mem0 REST
+user / session 两层，LLM 分类写入，记忆只作背景、制度以资料为准）。普通
+与流式对话统一接入，删除会话同时清理短记忆与会话层长期记忆；不引入新依赖。
+
+- [x] T1 配置 + 工作消息 / JSON 工具（`.env.example` 新增 `CHAT_SHORT_MEMORY_*` / `AI_QUERY_REWRITE_TIMEOUT_MS` / `MEM0_*`；`chat-memory.util.ts` 提供 `WorkingMessage`、`isWorkingMessage` / `normalizeWorkingMessages` / `dbRowsToMessages` / `compactRewriteContext`；`chat-json.util.ts` 提供 `extractCompletionContent` / `parseJsonObject` 兼容代码围栏，build 通过）
+- [x] T2 ChatShortMemoryService（Redis key `${prefix}:${userId}:${sessionId}:messages`，TTL 86400 / 窗口 20 配置化；`tryLoad` miss / 异常 / 非数组返回 null；`save` / `appendTurn` / `clear` 异常只 warn 不抛出，build 通过）
+- [x] T3 ChatQueryRewriteService（仅在有历史且配置 LLM Key 时调用 OpenAI 兼容 `/chat/completions`，`temperature:0` + `json_object`；zod 校验 `{standalone_query, need_retrieve}`；无历史 / 无 Key / 异常 / 字段错误回退 `{query: question, needRetrieve: true}`；日志 `检索改写：needRetrieve=... query=...`，build 通过）
+- [x] T4 ChatLongMemoryService（`MEM0_API_KEY` 未配置则全部跳过；Mem0 REST search 并发 user / session filter、add 仅用户问题 + `custom_instructions` + `infer:true`、`clearSession` DELETE；LLM 分类 `{write_user, write_session, reason}`；`buildSystemMessage` 两块 + 尾注；所有失败只 warn，build 通过）
+- [x] T5 ChatSessionService（新增 `listRecentMessages` 归属 404 + `createdAt DESC, id DESC` 取最近 limit 再 reverse；`remove` 清理消息 / 会话并调用短记忆 clear 与会话层 `clearSession`，build 通过）
+- [x] T6 AiChatService 非流式接入（历史加载 Redis 命中 / DB 回填 → 改写 → `Promise.all` 检索 / 长期记忆搜索 → 新 system prompt + 记忆块 + 历史 + userTurn；`needRetrieve=false` 不检索且不返回固定无命中话术；固定话术分支与成功分支都写短记忆与 `rememberTurn`；无 Key 503 语义不变，build 通过）
+- [x] T7 AiStreamService 流式接入 + 模块注册（同上；有历史才发 rewrite 状态、needRetrieve 才发 retrieve 状态；`data-retrieve.query` 用改写 query；检索失败降级；成功收尾写短记忆 / `rememberTurn`，上游失败不写；`AiModule` 注册新 provider，Controller / DTO 不变，build 通过）
+- [x] T8 单元测试 + build / lint / test（新增 `chat-memory.util` / `chat-json.util` / `chat-short-memory` / `chat-query-rewrite` / `chat-long-memory` 5 个 spec，更新 `chat-session` / `ai-chat` / `ai-stream` spec；36 个文件 / 392 条用例全绿；build 通过；lint 仅剩既有 5 条 `document.service.ts` 告警）
+- [x] T9 E2E / 清理 / PROGRESS / 画布（258 项断言全通过：基线 6 / 启动 3 / 登录 8 / 非流式无命中 13 / 测试文档 8 / 流式改写 58 / 短期记忆 32 / 长期 user 27 / 长期 session 27 / 降级 21 / 回归 38 / 清理 17；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0、Mongo 活跃内容 1、Redis 测试前缀为空；3100/3101/3102/4011/4012 端口释放，临时目录已删；画布 v16 区块与阶段 D 版本行已同步；commit 待提交 · tag 待创建）
+
+v16 规划要点：
+
+- **短期记忆是热窗口不是真相源**：Redis key `${prefix}:${userId}:${sessionId}:messages`，value 为时间正序 JSON 数组且只含 user / assistant 原文；TTL 默认 86400s、窗口默认 20 条，窗口按最后 `maxMessages` 条截断；miss / 异常回退 Postgres `listRecentMessages` 并回填；
+- **改写是增强不是依赖**：压缩历史取最后 4 条（user 200 / assistant 120 字），LLM 返回 `{standalone_query, need_retrieve}`；无历史 / 无 Key / 超时 / 非 JSON / 字段类型错误都回退原问题并保留检索；`needRetrieve=false` 时跳过检索、不返回固定无命中话术，仍正常调用模型；
+- **长期记忆分层**：Mem0 user 层跨会话（filter `{user_id}`、add 不带 `run_id`），session 层仅当前会话（filter `{AND:[{user_id},{run_id}]}`、add 带 `run_id`）；`rememberTurn` fire-and-forget，仅发送用户问题，分类 / 写入失败只 warn；记忆块放在主 system 之后、历史之前并带「以本轮检索资料为准」尾注；删除会话只清 session 层；
+- **流式协议兼容 v14**：有历史才发 `data-status{stage:'rewrite'}`，needRetrieve 才发 `retrieve` 状态；`data-retrieve.query` 为改写 query；始终发 `data-retrieve` / `data-sources` / `source-document` / `[DONE]`；上游失败不落库、不写短记忆与长期记忆；
+- 已知限制：窗口按消息条数截断可能切半轮、Redis 与 DB 弱一致、Redis 重试延迟、改写只看最近 4 条、改写质量无二次检索、记忆分类异步且可能误判、Mem0 REST v3/v1 兼容与 add 异步、记忆只作背景、无跨会话记忆管理接口（详见任务卡 §12）。
 
 **v15 已完成** ✅ — 任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)（commit 5279efe · tag learn-v15）
 

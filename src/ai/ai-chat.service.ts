@@ -6,6 +6,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { ChatSessionService } from './chat-session.service.js';
+import { ChatShortMemoryService } from './chat-short-memory.service.js';
+import { ChatLongMemoryService } from './chat-long-memory.service.js';
+import { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
+import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
 import type { ChatSource } from './chat.types.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
@@ -15,8 +19,22 @@ export type { ChatSource } from './chat.types.js';
 const EXCERPT_LEN = 200;
 const CITATION_PATTERN = '\\[(\\d+)\\]';
 
+const CHAT_SYSTEM_PROMPT =
+  '你是企业知识库助手。有检索资料时只根据资料回答用户问题。' +
+  '结合对话历史和记忆里的用户背景，但制度/流程以本轮资料为准，不要用记忆替代文档。' +
+  '没有检索资料时，可回应寒暄或对话，不要编造制度。' +
+  '若资料不足以回答制度问题，明确说不知道，不要编造。' +
+  '凡是依据某条资料作出的陈述，必须在句末标注对应编号，如 [1]、[2]。' +
+  '编号必须与资料列表一致，不要标注未使用的编号，不要编造文档标题或链接。' +
+  '回答简洁，必要时列出条目。';
+
 interface ChatCompletionResponse {
   choices?: Array<{ message?: { content?: unknown } }>;
+}
+
+interface LlmMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
 }
 
 /**
@@ -36,6 +54,9 @@ export class AiChatService {
     config: ConfigService,
     private readonly retrieval: HybridRetrievalService,
     private readonly sessions: ChatSessionService,
+    private readonly shortMemory: ChatShortMemoryService,
+    private readonly longMemory: ChatLongMemoryService,
+    private readonly queryRewrite: ChatQueryRewriteService,
   ) {
     this.apiKey =
       config.get<string>('OPENAI_API_KEY')?.trim() ||
@@ -74,8 +95,19 @@ export class AiChatService {
       };
     }
 
-    const hits = await this.retrieval.retrieve(trimmed, topK, user);
-    if (!hits.length) {
+    const history = user
+      ? await this.loadWorkingHistory(user.userId, sessionId)
+      : [];
+    const plan = await this.queryRewrite.rewrite(trimmed, history);
+    const [hits, memHits] = await Promise.all([
+      plan.needRetrieve
+        ? this.retrieval.retrieve(plan.query, topK, user)
+        : Promise.resolve([] as ChunkHit[]),
+      user
+        ? this.longMemory.search(user.userId, sessionId, plan.query)
+        : Promise.resolve({ user: [] as string[], session: [] as string[] }),
+    ]);
+    if (plan.needRetrieve && !hits.length) {
       const answer = '知识库里没有相关内容。';
       const sources: ChatSource[] = [];
       const session = user
@@ -87,6 +119,21 @@ export class AiChatService {
             sources,
           )
         : null;
+      if (user && session) {
+        await this.shortMemory.appendTurn(
+          user.userId,
+          session.id,
+          history,
+          trimmed,
+          answer,
+        );
+        void this.longMemory.rememberTurn(
+          user.userId,
+          session.id,
+          trimmed,
+          answer,
+        );
+      }
       return {
         sessionId: session?.id ?? sessionId ?? null,
         answer,
@@ -100,8 +147,19 @@ export class AiChatService {
       );
     }
 
-    const context = this.buildContext(hits);
-    const answer = await this.invokeLlm(trimmed, context);
+    const memoryMsg = this.longMemory.buildSystemMessage(memHits);
+    const userTurn = hits.length
+      ? `检索到的资料：\n${this.buildContext(hits)}\n\n用户问题：${trimmed}`
+      : `用户问题：${trimmed}`;
+    const answer = await this.invokeLlm([
+      { role: 'system', content: CHAT_SYSTEM_PROMPT },
+      ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
+      ...history.map((message) => ({
+        role: message.role === 'user' ? ('user' as const) : ('assistant' as const),
+        content: message.content,
+      })),
+      { role: 'user', content: userTurn },
+    ]);
     const sources = this.toCitedSources(answer, hits);
     const session = user
       ? await this.sessions.appendTurn(
@@ -112,6 +170,23 @@ export class AiChatService {
           sources,
         )
       : null;
+
+    if (user && session) {
+      await this.shortMemory.appendTurn(
+        user.userId,
+        session.id,
+        history,
+        trimmed,
+        answer,
+      );
+      void this.longMemory.rememberTurn(
+        user.userId,
+        session.id,
+        trimmed,
+        answer,
+      );
+    }
+
     this.logger.log(
       `RAG 对话完成：hits=${hits.length}, cited=${sources.length}, answerLength=${answer.length}`,
     );
@@ -122,7 +197,26 @@ export class AiChatService {
     };
   }
 
-  private async invokeLlm(question: string, context: string): Promise<string> {
+  private async loadWorkingHistory(
+    userId: string,
+    sessionId: string | undefined,
+  ): Promise<WorkingMessage[]> {
+    if (!sessionId) return [];
+    const cached = await this.shortMemory.tryLoad(userId, sessionId);
+    if (cached) return cached;
+    const rows = await this.sessions.listRecentMessages(
+      userId,
+      sessionId,
+      this.shortMemory.windowSize,
+    );
+    const history = dbRowsToMessages(rows);
+    if (history.length) {
+      await this.shortMemory.save(userId, sessionId, history);
+    }
+    return history;
+  }
+
+  private async invokeLlm(messages: LlmMessage[]): Promise<string> {
     let response: Response;
     try {
       response = await fetch(
@@ -136,21 +230,7 @@ export class AiChatService {
           body: JSON.stringify({
             model: this.model,
             temperature: 0.2,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  '你是企业知识库助手。只根据「检索到的资料」回答用户问题。' +
-                  '若资料不足以回答，明确说不知道，不要编造。' +
-                  '凡是依据某条资料作出的陈述，必须在句末标注对应编号，如 [1]、[2]。' +
-                  '编号必须与资料列表一致，不要标注未使用的编号，不要编造文档标题或链接。' +
-                  '回答简洁，必要时列出条目。',
-              },
-              {
-                role: 'user',
-                content: `检索到的资料：\n${context}\n\n用户问题：${question}`,
-              },
-            ],
+            messages,
           }),
           signal: AbortSignal.timeout(this.timeoutMs),
         },

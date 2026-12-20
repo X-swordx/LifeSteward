@@ -7,7 +7,11 @@ import { ConfigService } from '@nestjs/config';
 import type { Response as ExpressResponse } from 'express';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { ChatSessionService } from './chat-session.service.js';
+import { ChatShortMemoryService } from './chat-short-memory.service.js';
+import { ChatLongMemoryService } from './chat-long-memory.service.js';
+import { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
 import { WebSearchService } from './web-search.service.js';
+import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChatSource } from './chat.types.js';
 import type { ChatStreamDto } from './dto/chat-stream.dto.js';
@@ -20,6 +24,8 @@ const QUESTION_TITLE_LEN = 30;
 
 const SYSTEM_PROMPT =
   '你是企业知识库助手。优先根据「检索到的资料」回答。' +
+  '结合对话历史和记忆里的用户背景，但制度/流程以本轮资料为准，不要用记忆替代文档。' +
+  '没有检索资料且是寒暄时，直接回应，不必调用 web_search。' +
   '资料不足、需要时效性或外部公开信息时，调用 web_search。' +
   '依据资料的陈述句末标 [n]，与资料编号一致。' +
   '联网结果用标题+链接说明，不要编造。资料不够就明确说不知道。';
@@ -97,6 +103,9 @@ export class AiStreamService {
     private readonly retrieval: HybridRetrievalService,
     private readonly sessions: ChatSessionService,
     private readonly webSearch: WebSearchService,
+    private readonly shortMemory: ChatShortMemoryService,
+    private readonly longMemory: ChatLongMemoryService,
+    private readonly queryRewrite: ChatQueryRewriteService,
   ) {
     this.apiKey =
       config.get<string>('OPENAI_API_KEY')?.trim() ||
@@ -138,30 +147,49 @@ export class AiStreamService {
         });
 
     this.initSse(res);
+    let persistHistory: WorkingMessage[] = [];
     try {
       this.writeEvent(res, { type: 'start' });
       this.writeEvent(res, {
         type: 'data-session',
         data: { sessionId: session.id },
       });
-      this.writeEvent(res, {
-        type: 'data-status',
-        data: { stage: 'retrieve', text: '正在检索知识库…' },
-      });
 
-      let hits: ChunkHit[] = [];
-      try {
-        hits = await this.retrieval.retrieve(question, dto.topK ?? 5, user);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`RAG 检索失败：${message}`);
+      const history = await this.loadWorkingHistory(user.userId, session.id);
+      persistHistory = history;
+
+      if (history.length) {
+        this.writeEvent(res, {
+          type: 'data-status',
+          data: { stage: 'rewrite', text: '正在理解问题…' },
+        });
       }
+      const plan = await this.queryRewrite.rewrite(question, history);
+
+      if (plan.needRetrieve) {
+        this.writeEvent(res, {
+          type: 'data-status',
+          data: { stage: 'retrieve', text: '正在检索知识库…' },
+        });
+      }
+
+      const [hits, memHits] = await Promise.all([
+        plan.needRetrieve
+          ? this.retrieval.retrieve(plan.query, dto.topK ?? 5, user).catch((error) => {
+              const message =
+                error instanceof Error ? error.message : String(error);
+              this.logger.warn(`RAG 检索失败：${message}`);
+              return [] as ChunkHit[];
+            })
+          : Promise.resolve([] as ChunkHit[]),
+        this.longMemory.search(user.userId, session.id, plan.query),
+      ]);
 
       const sources = this.toSources(hits);
       this.writeEvent(res, {
         type: 'data-retrieve',
         data: {
-          query: question,
+          query: plan.query,
           items: sources.map((src) => ({
             index: src.index,
             documentId: src.documentId,
@@ -180,11 +208,18 @@ export class AiStreamService {
         });
       }
 
+      const memoryMsg = this.longMemory.buildSystemMessage(memHits);
       const messages: ChatMessage[] = [
         { role: 'system', content: SYSTEM_PROMPT },
+        ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
+        ...history.map((message) => ({
+          role:
+            message.role === 'user' ? ('user' as const) : ('assistant' as const),
+          content: message.content,
+        })),
         {
           role: 'user',
-          content: this.buildPrompt(question, hits),
+          content: this.buildPrompt(question, hits, plan.needRetrieve),
         },
       ];
 
@@ -248,19 +283,33 @@ export class AiStreamService {
 
       const answer = answerText.trim();
       const citedSources = citedSourcesFor(answer, sources);
+      const finalAnswer = answer || '未能生成回答。';
       try {
         await this.sessions.appendTurn(
           user.userId,
           session.id,
           question,
-          answer || '未能生成回答。',
+          finalAnswer,
           citedSources,
+        );
+        await this.shortMemory.appendTurn(
+          user.userId,
+          session.id,
+          persistHistory,
+          question,
+          finalAnswer,
         );
       } catch (error) {
         this.logger.warn(
           `流式对话落库失败：${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      void this.longMemory.rememberTurn(
+        user.userId,
+        session.id,
+        question,
+        finalAnswer,
+      );
 
       this.writeEvent(res, { type: 'finish' });
       this.endStream(res);
@@ -271,6 +320,27 @@ export class AiStreamService {
       this.writeEvent(res, { type: 'finish' });
       this.endStream(res);
     }
+  }
+
+  private async loadWorkingHistory(
+    userId: string,
+    sessionId: string,
+  ): Promise<WorkingMessage[]> {
+    const cached = await this.shortMemory.tryLoad(userId, sessionId);
+    if (cached) return cached;
+    const rows = await this.sessions.listRecentMessages(
+      userId,
+      sessionId,
+      this.shortMemory.windowSize,
+    );
+    const history = dbRowsToMessages(rows);
+    if (history.length) {
+      await this.shortMemory.save(userId, sessionId, history);
+      this.logger.log(
+        `短期记忆从库回填：sessionId=${sessionId}, n=${history.length}`,
+      );
+    }
+    return history;
   }
 
   private writeEmptyStream(res: ExpressResponse): void {
@@ -523,9 +593,15 @@ export class AiStreamService {
     }));
   }
 
-  private buildPrompt(question: string, hits: ChunkHit[]): string {
+  private buildPrompt(
+    question: string,
+    hits: ChunkHit[],
+    needRetrieve: boolean,
+  ): string {
     if (!hits.length) {
-      return `知识库没有召回到相关内容。\n\n用户问题：${question}`;
+      return needRetrieve
+        ? `知识库没有召回到相关内容。\n\n用户问题：${question}`
+        : `用户问题：${question}`;
     }
     return `检索到的资料：\n${this.buildContext(hits)}\n\n用户问题：${question}`;
   }
