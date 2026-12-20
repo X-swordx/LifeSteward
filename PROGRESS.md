@@ -28,7 +28,7 @@
 ## 阶段 D · Agent 与记忆
 
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
-- [x] v16 短期/长期记忆 + 查询改写（commit 待提交 · tag 待创建；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
+- [x] v16 短期/长期记忆 + 查询改写（commit 37e1abb · tag learn-v16；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
 - [ ] v17 Agentic RAG 工具循环
 - [ ] v18 图谱与检索调优
 
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v16 已完成** ✅ — 任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)（commit 待提交 · tag 待创建）
+**v16 已完成** ✅ — 任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)（commit 37e1abb · tag learn-v16）
 
 目标：给 RAG 对话补上三层上下文能力——短期记忆（Redis 热窗口，miss 时从
 Postgres 最近消息回填）、查询改写（有历史时用 LLM 把追问改写成独立检索
@@ -58,7 +58,7 @@ user / session 两层，LLM 分类写入，记忆只作背景、制度以资料�
 - [x] T6 AiChatService 非流式接入（历史加载 Redis 命中 / DB 回填 → 改写 → `Promise.all` 检索 / 长期记忆搜索 → 新 system prompt + 记忆块 + 历史 + userTurn；`needRetrieve=false` 不检索且不返回固定无命中话术；固定话术分支与成功分支都写短记忆与 `rememberTurn`；无 Key 503 语义不变，build 通过）
 - [x] T7 AiStreamService 流式接入 + 模块注册（同上；有历史才发 rewrite 状态、needRetrieve 才发 retrieve 状态；`data-retrieve.query` 用改写 query；检索失败降级；成功收尾写短记忆 / `rememberTurn`，上游失败不写；`AiModule` 注册新 provider，Controller / DTO 不变，build 通过）
 - [x] T8 单元测试 + build / lint / test（新增 `chat-memory.util` / `chat-json.util` / `chat-short-memory` / `chat-query-rewrite` / `chat-long-memory` 5 个 spec，更新 `chat-session` / `ai-chat` / `ai-stream` spec；36 个文件 / 392 条用例全绿；build 通过；lint 仅剩既有 5 条 `document.service.ts` 告警）
-- [x] T9 E2E / 清理 / PROGRESS / 画布（258 项断言全通过：基线 6 / 启动 3 / 登录 8 / 非流式无命中 13 / 测试文档 8 / 流式改写 58 / 短期记忆 32 / 长期 user 27 / 长期 session 27 / 降级 21 / 回归 38 / 清理 17；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0、Mongo 活跃内容 1、Redis 测试前缀为空；3100/3101/3102/4011/4012 端口释放，临时目录已删；画布 v16 区块与阶段 D 版本行已同步；commit 待提交 · tag 待创建）
+- [x] T9 E2E / 清理 / PROGRESS / 画布（258 项断言全通过：基线 6 / 启动 3 / 登录 8 / 非流式无命中 13 / 测试文档 8 / 流式改写 58 / 短期记忆 32 / 长期 user 27 / 长期 session 27 / 降级 21 / 回归 38 / 清理 17；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11，ES `kh_chunk` / `kh_document` 0、Neo4j 0、Mongo 活跃内容 1、Redis 测试前缀为空；3100/3101/3102/4011/4012 端口释放，临时目录已删；画布 v16 区块与阶段 D 版本行已同步；commit 37e1abb · tag learn-v16）
 
 v16 规划要点：
 
