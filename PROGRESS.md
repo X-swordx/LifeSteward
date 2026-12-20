@@ -23,7 +23,7 @@
 - [x] v11 混合检索 + RRF + rerank + 非流式问答（commit 8ac008e · tag learn-v11；任务卡：[docs/v11-hybrid-retrieval-qa.md](docs/v11-hybrid-retrieval-qa.md)）
 - [x] v12 图谱全景接口 / 建图改进（commit 0175467 · tag learn-v12；任务卡：[docs/v12-graph-overview.md](docs/v12-graph-overview.md)）
 - [x] v13 会话与消息落库（commit 4a796f2 · tag learn-v13；任务卡：[docs/v13-chat-sessions.md](docs/v13-chat-sessions.md)）
-- [x] v14 SSE 流式 + 联网搜索（任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)；commit 待提交 · tag learn-v14）
+- [x] v14 SSE 流式 + 联网搜索（commit 58239ba · tag learn-v14；任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)）
 
 ## 阶段 D · Agent 与记忆
 
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v14 已完成** ✅ — 任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)（commit 待提交 · tag learn-v14）
+**v14 已完成** ✅ — 任务卡：[docs/v14-sse-web-search.md](docs/v14-sse-web-search.md)（commit 58239ba · tag learn-v14）
 
 目标：在 v13 会话落库之上补齐流式问答与联网搜索——`POST /ai/chat/stream`
 以 SSE（`data: <json>\n\n` + `[DONE]`）输出 start / data-session /
@@ -59,7 +59,7 @@ text-* / tool-* / error / finish 事件；复用混合检索与 appendTurn 落�
 - [x] T5 AiStreamService（空白问题 / 无 Key 503 / 会话归属 404 前置；SSE 事件协议；检索失败降级空结果；原生上游 SSE 解析、reasoning/content 增量与分片 tool_calls 累积；web_search 循环上限 4 轮与异常降级；`[n]` 引用过滤落库、上游失败不落库，build 通过）
 - [x] T6 Controller 路由与 Module（`POST /ai/chat/stream` 挂 `search` 权限并注入 Express `Response`；`AiModule` 注册 `AiStreamService` / `WebSearchService`，build 通过）
 - [x] T7 单元测试 + build / lint / test（新增 `web-search.service.spec` 8 条、`ai-stream.service.spec` 17 条，扩展 session / retrieval / reranker spec；总数 331 / 31 文件全绿；build 通过；lint 仅剩 5 条既有 `document.service.ts` 告警）
-- [x] T8 E2E / 清理 / PROGRESS / 画布（327 项断言全通过：基线 11、进程 4、登录 6、测试文档准备 14、鉴权与权限 20、DTO 12、SSE 主链路 41、同会话第二轮 15、touchTitle 8、超长标题 3、空白问题 17、跨用户/不存在会话 404 8、工具调用循环 27、无 Bocha Key 9、无 LLM Key 11、上游失败 6、Rerank/minScore 10、回归 40、删除后无命中 27、清理与基线 38；清理后 PG 活跃文档 / 会话 / 消息归零，ES `kh_chunk` / `kh_document` 与 Neo4j 节点归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/3102/4011/4012/4013 端口释放，临时脚本与日志已删；画布 v14 区块与阶段 C 版本行已同步；commit / tag 待用户确认「v14 完成了」后执行）
+- [x] T8 E2E / 清理 / PROGRESS / 画布（327 项断言全通过：基线 11、进程 4、登录 6、测试文档准备 14、鉴权与权限 20、DTO 12、SSE 主链路 41、同会话第二轮 15、touchTitle 8、超长标题 3、空白问题 17、跨用户/不存在会话 404 8、工具调用循环 27、无 Bocha Key 9、无 LLM Key 11、上游失败 6、Rerank/minScore 10、回归 40、删除后无命中 27、清理与基线 38；清理后 PG 活跃文档 / 会话 / 消息归零，ES `kh_chunk` / `kh_document` 与 Neo4j 节点归零，11 角色绑定 / 17 权限 / 3 活跃用户 / 2 团队 / 3 成员基线恢复；3100/3101/3102/4011/4012/4013 端口释放，临时脚本与日志已删；画布 v14 区块与阶段 C 版本行已同步；commit 58239ba / tag learn-v14）
 
 v14 规划要点：
 
