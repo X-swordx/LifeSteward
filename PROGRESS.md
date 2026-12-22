@@ -29,7 +29,7 @@
 
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [x] v16 短期/长期记忆 + 查询改写（commit 37e1abb · tag learn-v16；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
-- [x] v17 Agentic RAG 工具循环（commit 待提交 · tag learn-v17；任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)）
+- [x] v17 Agentic RAG 工具循环（commit de5f070 · tag learn-v17；任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)）
 - [ ] v18 图谱与检索调优
 
 ## 阶段 E · 上线能力
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v17 已完成** ✅ — 任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)（commit 待提交 · tag learn-v17）
+**v17 已完成** ✅ — 任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)（commit de5f070 · tag learn-v17）
 
 目标：把 RAG 对话从「单次改写 + 单次检索」升级为 Agentic RAG 工具循环——
 前置意图路由（chitchat / profile / kb / web / kb_then_web）决定可检索 /
@@ -60,7 +60,7 @@
 - [x] T5 AiStreamService 事件协议与收尾（移除 `data-retrieve`，顺序 `start → data-session → data-status(intent) → data-intent → tool-* → data-eval → data-sources → source-document → tool-output-available → text-* → finish → [DONE]`；`data-status(rewrite)` 仅在真正改写时发；长期记忆 search 用原问题，human 消息含建议检索词；最终引用严格按回答 `[n]` 过滤 `persistSources`，空回答兜底「未能生成回答。」；上游失败发 `error + finish` 不落库；appendTurn 异常只 warn 仍 rememberTurn，build 通过）
 - [x] T6 单元测试 + build / lint / test（新增 `agentic-retrieve.spec.ts`，更新 `chat-query-rewrite` / `ai-chat` / `ai-stream` spec；37 个文件 / 433 条用例全绿；build 通过；lint 仅剩既有 5 条 `document.service.ts` `no-misused-spread` 告警）
 - [x] T7 E2E / 清理（91 项断言全通过：基线 3 / 启动 2 / 登录 1 / 无 Key 3102 5 / 测试文档 7 / ACL 3 / 非流式意图 26 / 流式 33 / 回归 4 / 降级 3 / 清理 4；覆盖五意图、评估 / 改写回退、Bocha / 上游 500、流式事件顺序、工具挂载、两轮检索、次数上限、6 次模型调用、引用过滤、长期 / 短期记忆与删除清理；真实 E2E 日志已生成 3 张终端截图并 push 到画布「18 · v17 E2E 实测截图」区块；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES `kh_chunk` / `kh_document` 0、Neo4j 0、Redis 测试前缀为空且 DBSIZE 0；3100/3101/3102/4011/4012/4013 端口释放，临时目录已删）
-- [x] T8 文档 / PROGRESS / 画布（任务卡 §11.1 实测结果、PROGRESS v17 小节、画布 v17 区块、阶段 D 版本行与 E2E 实测截图区块已同步；后续版本 E2E 验证都要把截图 push 到画布；commit 待提交 · tag learn-v17）
+- [x] T8 文档 / PROGRESS / 画布（任务卡 §11.1 实测结果、PROGRESS v17 小节、画布 v17 区块、阶段 D 版本行与 E2E 实测截图区块已同步；后续版本 E2E 验证都要把截图 push 到画布；commit de5f070 · tag learn-v17）
 
 v17 规划要点：
 
