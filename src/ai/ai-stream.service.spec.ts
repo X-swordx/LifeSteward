@@ -9,7 +9,11 @@ import { AiStreamService } from './ai-stream.service.js';
 import type { ChatSessionService } from './chat-session.service.js';
 import type { ChatShortMemoryService } from './chat-short-memory.service.js';
 import type { ChatLongMemoryService } from './chat-long-memory.service.js';
-import type { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
+import type {
+  ChatQueryRewriteService,
+  ChatRoutePlan,
+  HitGrade,
+} from './chat-query-rewrite.service.js';
 import type { WorkingMessage } from './chat-memory.util.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import type { WebSearchService } from './web-search.service.js';
@@ -24,12 +28,12 @@ function createConfig(values: Record<string, string> = {}): ConfigService {
   } as unknown as ConfigService;
 }
 
-function hit(chunkId: string): ChunkHit {
+function hit(chunkId: string, content = `正文-${chunkId}`): ChunkHit {
   return {
     chunkId,
     documentId: `doc-${chunkId}`,
     documentTitle: `文档-${chunkId}`,
-    content: `正文-${chunkId}`,
+    content,
     heading: null,
     score: 0.8,
   };
@@ -42,6 +46,26 @@ function user(): AuthUser {
     roles: [],
     permissions: ['search'],
     teamIds: [],
+  };
+}
+
+function kbPlan(question: string): ChatRoutePlan {
+  return {
+    intent: 'kb',
+    label: '知识库',
+    query: question,
+    allowRetrieve: true,
+    allowWeb: false,
+  };
+}
+
+function webPlan(question: string): ChatRoutePlan {
+  return {
+    intent: 'web',
+    label: '联网搜索',
+    query: question,
+    allowRetrieve: false,
+    allowWeb: true,
   };
 }
 
@@ -87,10 +111,20 @@ function createDeps(opts?: {
     rememberTurn: vi.fn().mockResolvedValue(undefined),
   };
   const queryRewrite = {
-    rewrite: vi.fn(async (question: string) => ({
-      query: question,
-      needRetrieve: true,
-    })),
+    classify: vi.fn(async (question: string) => kbPlan(question)),
+    gradeHits: vi.fn(async (_question: string, rows: ChunkHit[]) =>
+      rows.length
+        ? { ok: true, reason: 'relevant', text: '资料切题' }
+        : { ok: false, reason: 'empty', text: '未检索到资料' },
+    ),
+    rewriteAfterRetrieve: vi.fn(
+      async (question: string, previousQuery: string) => {
+        const next = question.replace(/\s+/g, ' ').trim();
+        const prev = previousQuery.replace(/\s+/g, ' ').trim();
+        return next === prev ? '' : next;
+      },
+    ),
+    rewrite: vi.fn(),
   };
   const service = new AiStreamService(
     createConfig(values),
@@ -191,11 +225,52 @@ function textStream(...deltas: unknown[]): Response {
   return upstreamResponse([...deltas.map((d) => chunk(d)), 'data: [DONE]\n\n']);
 }
 
+function toolStream(
+  ...calls: Array<{ id: string; name: string; arguments: string }>
+): Response {
+  return upstreamResponse([
+    chunk({
+      tool_calls: calls.map((call, index) => ({
+        index,
+        id: call.id,
+        function: { name: call.name, arguments: call.arguments },
+      })),
+    }),
+    'data: [DONE]\n\n',
+  ]);
+}
+
 function dto(
   messages: ChatStreamDto['messages'],
   extra: Partial<ChatStreamDto> = {},
 ): ChatStreamDto {
   return { messages, ...extra };
+}
+
+function ask(text: string): ChatStreamDto {
+  return dto([{ role: 'user', parts: [{ type: 'text', text }] }]);
+}
+
+function requestBody(fetchMock: ReturnType<typeof vi.fn>, index = 0) {
+  return JSON.parse(
+    (fetchMock.mock.calls[index] as [string, RequestInit])[1]
+      .body as string,
+  ) as {
+    model?: string;
+    stream?: boolean;
+    enable_thinking?: boolean;
+    tool_choice?: string;
+    tools?: Array<{ function: { name: string } }>;
+    messages: Array<{
+      role: string;
+      content?: string | null;
+      tool_calls?: Array<{
+        id: string;
+        function: { name: string; arguments: string };
+      }>;
+      tool_call_id?: string;
+    }>;
+  };
 }
 
 describe('AiStreamService', () => {
@@ -257,10 +332,8 @@ describe('AiStreamService', () => {
 
   it('取最后一条 user 消息并拼接 text parts，忽略前文与其它类型', async () => {
     const { service, retrieval, sessions } = createDeps();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(textStream({ content: '回答 [1]。' })),
-    );
+    const fetchMock = vi.fn().mockResolvedValue(textStream({ content: '回答。' }));
+    vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
     await service.streamChat(
@@ -280,13 +353,17 @@ describe('AiStreamService', () => {
       res,
     );
 
-    expect(retrieval.retrieve).toHaveBeenCalledWith('新问题', 5, user());
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    const body = requestBody(fetchMock);
+    expect(body.messages.at(-1)?.content).toBe(
+      '建议检索词（可按问题改写后再检索）：新问题\n\n用户问题：新问题',
+    );
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       's-new',
       '新问题',
-      '回答 [1]。',
-      [expect.objectContaining({ index: 1, documentId: 'doc-a' })],
+      '回答。',
+      [],
     );
   });
 
@@ -297,11 +374,7 @@ describe('AiStreamService', () => {
     const { res, chunks, state } = createRes();
 
     await expect(
-      service.streamChat(
-        dto([{ role: 'user', parts: [{ type: 'text', text: '年假' }] }]),
-        user(),
-        res,
-      ),
+      service.streamChat(ask('年假'), user(), res),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(chunks).toEqual([]);
     expect(state.statusCode).toBe(0);
@@ -311,53 +384,46 @@ describe('AiStreamService', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('新会话：标题来自问题（空白折叠、>30 截断）并发送检索来源事件', async () => {
-    const { service, sessions, retrieval } = createDeps();
+  it('新会话：标题来自问题（空白折叠、>30 截断），开头发意图事件', async () => {
+    const { service, sessions } = createDeps();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(textStream({ content: '回答 [1]。' })),
+      vi.fn().mockResolvedValue(textStream({ content: '回答。' })),
     );
     const { res, chunks } = createRes();
     const question = `  ${'字'.repeat(31)}  `;
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: question }] }], {
-        topK: 3,
-      }),
-      user(),
-      res,
-    );
+    await service.streamChat(ask(question), user(), res);
 
     expect(sessions.create).toHaveBeenCalledWith('u-1', {
       title: `${'字'.repeat(30)}…`,
     });
-    expect(retrieval.retrieve).toHaveBeenCalledWith(
-      '字'.repeat(31),
-      3,
-      user(),
-    );
     const { events, types } = sseEvents(chunks);
+    expect(types.slice(0, 4)).toEqual([
+      'start',
+      'data-session',
+      'data-status',
+      'data-intent',
+    ]);
     expect(events[1]).toEqual({
       type: 'data-session',
       data: { sessionId: 's-new' },
     });
     expect(events[2]).toEqual({
       type: 'data-status',
-      data: { stage: 'retrieve', text: '正在检索知识库…' },
+      data: { stage: 'intent', text: '正在识别意图…' },
     });
-    expect(types).toContain('data-retrieve');
-    expect(types).toContain('data-sources');
-    expect(types.filter((t) => t === 'source-document')).toHaveLength(2);
-    const retrieveEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'data-retrieve',
-    ) as { data: { query: string; items: unknown[] } };
-    expect(retrieveEvent.data.query).toBe('字'.repeat(31));
-    expect(retrieveEvent.data.items[0]).toEqual({
-      index: 1,
-      documentId: 'doc-a',
-      documentTitle: '文档-a',
-      heading: null,
+    expect(events[3]).toEqual({
+      type: 'data-intent',
+      data: {
+        intent: 'kb',
+        label: '知识库',
+        query: '字'.repeat(31),
+        allowRetrieve: true,
+        allowWeb: false,
+      },
     });
+    expect(types).not.toContain('data-retrieve');
   });
 
   it('已有 sessionId 调用 touchTitle；404 原样抛出且不写 SSE 头', async () => {
@@ -384,13 +450,13 @@ describe('AiStreamService', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('正常流：思考 / 正文分片、事件顺序、上游 body 与引用落库正确', async () => {
-    const { service, sessions } = createDeps();
+  it('正常流：思考 / 正文分片、事件顺序、上游 body 正确（不预检索）', async () => {
+    const { service, retrieval, sessions } = createDeps();
     const raw = [
       chunk({ reasoning_content: '先看' }),
       chunk({ reasoning_content: '资料' }),
       chunk({ content: '根据资料，' }),
-      chunk({ content: '答案 [2]。' }),
+      chunk({ content: '答案。' }),
       'data: [DONE]\n\n',
     ].join('');
     vi.stubGlobal(
@@ -401,21 +467,14 @@ describe('AiStreamService', () => {
     );
     const { res, chunks, headers, state } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '年假几天' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('年假几天'), user(), res);
 
     const { types, events } = sseEvents(chunks);
     expect(types).toEqual([
       'start',
       'data-session',
       'data-status',
-      'data-retrieve',
-      'data-sources',
-      'source-document',
-      'source-document',
+      'data-intent',
       'reasoning-start',
       'reasoning-delta',
       'reasoning-delta',
@@ -427,6 +486,7 @@ describe('AiStreamService', () => {
       'finish',
       '[DONE]',
     ]);
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
     expect(headers['content-type']).toBe('text/event-stream; charset=utf-8');
     expect(headers['cache-control']).toBe('no-cache, no-transform');
     expect(headers['x-accel-buffering']).toBe('no');
@@ -439,34 +499,33 @@ describe('AiStreamService', () => {
     const textDeltas = events
       .filter((e) => e !== '[DONE]' && e.type === 'text-delta')
       .map((e) => (e as { delta: string }).delta);
-    expect(textDeltas).toEqual(['根据资料，', '答案 [2]。']);
+    expect(textDeltas).toEqual(['根据资料，', '答案。']);
 
     const fetchMock = vi.mocked(fetch);
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://llm.example/v1/chat/completions');
-    const body = JSON.parse(init.body as string) as {
-      model: string;
-      stream: boolean;
-      enable_thinking?: boolean;
-      tool_choice: string;
-      tools: Array<{ function: { name: string } }>;
-      messages: Array<{ role: string; content: string }>;
-    };
+    const body = requestBody(fetchMock);
     expect(body.model).toBe('stub-model');
     expect(body.stream).toBe(true);
     expect(body.enable_thinking).toBe(true);
     expect(body.tool_choice).toBe('auto');
-    expect(body.tools[0].function.name).toBe('web_search');
+    expect(body.tools?.map((tool) => tool.function.name)).toEqual([
+      'retrieve_knowledge',
+      'rewrite_query',
+    ]);
     expect(body.messages[0].role).toBe('system');
-    expect(body.messages[1].content).toContain('[2] 文档-b');
+    expect(body.messages[0].content).toContain('Agentic RAG');
+    expect(body.messages[0].content).toContain('本轮意图：知识库');
+    expect(body.messages[1].content).toContain(
+      '建议检索词（可按问题改写后再检索）：年假几天',
+    );
     expect(body.messages[1].content).toContain('用户问题：年假几天');
-
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       's-new',
       '年假几天',
-      '根据资料，答案 [2]。',
-      [expect.objectContaining({ index: 2, documentId: 'doc-b' })],
+      '根据资料，答案。',
+      [],
     );
   });
 
@@ -481,17 +540,9 @@ describe('AiStreamService', () => {
     );
 
     const first = createRes();
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题一' }] }]),
-      user(),
-      first.res,
-    );
+    await service.streamChat(ask('问题一'), user(), first.res);
     const second = createRes();
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题二' }] }]),
-      user(),
-      second.res,
-    );
+    await service.streamChat(ask('问题二'), user(), second.res);
 
     expect(sessions.appendTurn).toHaveBeenNthCalledWith(
       1,
@@ -511,42 +562,6 @@ describe('AiStreamService', () => {
     );
   });
 
-  it('检索抛错时降级为空结果，prompt 提示无召回并继续回答', async () => {
-    const { service, retrieval, sessions } = createDeps();
-    retrieval.retrieve.mockRejectedValue(new Error('es down'));
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(textStream({ content: '联网回答 [1]。' }));
-    vi.stubGlobal('fetch', fetchMock);
-    const { res, chunks } = createRes();
-
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '年假' }] }]),
-      user(),
-      res,
-    );
-
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ content: string }> };
-    expect(body.messages[1].content).toBe(
-      '知识库没有召回到相关内容。\n\n用户问题：年假',
-    );
-    const { events, types } = sseEvents(chunks);
-    const sourcesEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'data-sources',
-    ) as { data: unknown[] };
-    expect(sourcesEvent.data).toEqual([]);
-    expect(types.filter((t) => t === 'source-document')).toHaveLength(0);
-    expect(sessions.appendTurn).toHaveBeenCalledWith(
-      'u-1',
-      's-new',
-      '年假',
-      '联网回答 [1]。',
-      [],
-    );
-  });
-
   it('上游非 2xx：发 error + finish + [DONE]，不落库', async () => {
     const { service, sessions } = createDeps();
     vi.stubGlobal(
@@ -559,11 +574,7 @@ describe('AiStreamService', () => {
     );
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
     const { types, events } = sseEvents(chunks);
     expect(types.slice(-3)).toEqual(['error', 'finish', '[DONE]']);
@@ -579,11 +590,7 @@ describe('AiStreamService', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
     const { events, types } = sseEvents(chunks);
     expect(types.slice(-3)).toEqual(['error', 'finish', '[DONE]']);
@@ -594,45 +601,542 @@ describe('AiStreamService', () => {
     expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 
-  it('工具循环：分片 tool_calls 累积、执行 web_search、回填 tool 消息并落库', async () => {
-    const { service, sessions, webSearch } = createDeps();
-    const toolRes = upstreamResponse([
-      chunk({
-        tool_calls: [
-          {
-            index: 0,
-            id: 'call_1',
-            function: { name: 'web_', arguments: '{"query":"最' },
-          },
-        ],
-      }),
-      chunk({
-        tool_calls: [
-          {
-            index: 0,
-            function: { name: 'search', arguments: '新政策","count":2}' },
-          },
-        ],
-      }),
-      'data: [DONE]\n\n',
-    ]);
-    const finalRes = textStream({ content: '联网结果：网页 [1]。' });
+  it('kb 工具循环：retrieve_knowledge → data-eval / data-sources / source-document → 引用落库', async () => {
+    const { service, retrieval, sessions, queryRewrite } = createDeps();
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(toolRes)
-      .mockResolvedValueOnce(finalRes);
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"年假天数","topK":3}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '年假 5 天 [2]。' }));
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '联网查最新政策' }] }]),
+    await service.streamChat(ask('年假几天'), user(), res);
+
+    expect(retrieval.retrieve).toHaveBeenCalledWith('年假天数', 3, user());
+    expect(queryRewrite.gradeHits).toHaveBeenCalledWith('年假几天', [
+      hit('a'),
+      hit('b'),
+    ]);
+    const { types, events } = sseEvents(chunks);
+    expect(types).toEqual([
+      'start',
+      'data-session',
+      'data-status',
+      'data-intent',
+      'tool-input-start',
+      'tool-input-delta',
+      'tool-input-available',
+      'data-eval',
+      'data-sources',
+      'source-document',
+      'source-document',
+      'tool-output-available',
+      'text-start',
+      'text-delta',
+      'text-end',
+      'finish',
+      '[DONE]',
+    ]);
+    const evalEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-eval',
+    ) as { data: Record<string, unknown> };
+    expect(evalEvent.data).toEqual({
+      ok: true,
+      reason: 'ok',
+      text: '资料切题',
+      retried: false,
+      query: '年假天数',
+    });
+    const sourcesEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-sources',
+    ) as { data: Array<Record<string, unknown>> };
+    expect(sourcesEvent.data).toHaveLength(2);
+    expect(sourcesEvent.data[0]).toMatchObject({
+      index: 1,
+      documentId: 'doc-a',
+      documentTitle: '文档-a',
+      heading: null,
+      excerpt: '正文-a',
+    });
+    const sourceDocs = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'source-document',
+    ) as Array<Record<string, unknown>>;
+    expect(sourceDocs[0]).toMatchObject({
+      sourceId: 'doc-a',
+      mediaType: 'text/markdown',
+      title: '[1] 文档-a',
+    });
+    const outputEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'tool-output-available',
+    ) as { output: Record<string, unknown> };
+    expect(outputEvent.output).toMatchObject({
+      query: '年假天数',
+      items: [
+        {
+          index: 1,
+          documentId: 'doc-a',
+          documentTitle: '文档-a',
+          heading: null,
+          excerpt: '正文-a',
+        },
+        {
+          index: 2,
+          documentId: 'doc-b',
+          documentTitle: '文档-b',
+          heading: null,
+          excerpt: '正文-b',
+        },
+      ],
+      context: '[1] 文档-a\n正文-a\n\n[2] 文档-b\n正文-b',
+      eval: {
+        ok: true,
+        reason: 'ok',
+        text: '资料切题',
+        retried: false,
+        query: '年假天数',
+      },
+    });
+
+    const secondBody = requestBody(fetchMock, 1);
+    expect(secondBody.messages.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+    ]);
+    expect(secondBody.messages[2].tool_calls?.[0].function.name).toBe(
+      'retrieve_knowledge',
+    );
+    expect(secondBody.messages[3].tool_call_id).toBe('call_r1');
+    const toolPayload = JSON.parse(
+      secondBody.messages[3].content as string,
+    ) as { query: string; context: string };
+    expect(toolPayload.query).toBe('年假天数');
+    expect(toolPayload.context).toContain('[1] 文档-a');
+
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-new',
+      '年假几天',
+      '年假 5 天 [2]。',
+      [expect.objectContaining({ index: 2, documentId: 'doc-b' })],
+    );
+  });
+
+  it('两轮检索：首轮不切题 → rewrite_query → 再查切题（retried_ok）', async () => {
+    const { service, retrieval, sessions, queryRewrite } = createDeps();
+    const firstHit = hit('a');
+    const retryHit = hit('b', '加班餐补正文');
+    retrieval.retrieve
+      .mockResolvedValueOnce([firstHit])
+      .mockResolvedValueOnce([retryHit]);
+    const grades: HitGrade[] = [
+      { ok: false, reason: 'irrelevant', text: '资料不切题' },
+      { ok: true, reason: 'relevant', text: '资料切题' },
+    ];
+    queryRewrite.gradeHits.mockImplementation(
+      async () => grades.shift() as HitGrade,
+    );
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('加班餐费补贴申请');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"加班餐补"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_w1',
+          name: 'rewrite_query',
+          arguments: '{"focus":"报销流程"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_r2',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"加班餐费补贴申请"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '按餐费发票报销 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('加班餐补怎么报'), user(), res);
+
+    expect(retrieval.retrieve).toHaveBeenNthCalledWith(
+      1,
+      '加班餐补',
+      5,
       user(),
-      res,
+    );
+    expect(retrieval.retrieve).toHaveBeenNthCalledWith(
+      2,
+      '加班餐费补贴申请',
+      5,
+      user(),
+    );
+    expect(queryRewrite.rewriteAfterRetrieve).toHaveBeenCalledWith(
+      '加班餐补怎么报',
+      '加班餐补',
+      { ok: false, reason: 'irrelevant', text: '资料不切题' },
+      [firstHit],
     );
 
+    const { types, events } = sseEvents(chunks);
+    const evalEvents = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'data-eval',
+    ) as Array<{ data: Record<string, unknown> }>;
+    expect(evalEvents.map((e) => e.data)).toEqual([
+      {
+        ok: false,
+        reason: 'irrelevant',
+        text: '资料不切题',
+        retried: false,
+        query: '加班餐补',
+      },
+      {
+        ok: true,
+        reason: 'retried_ok',
+        text: '已改写再查，资料切题',
+        retried: true,
+        query: '加班餐补',
+        retryQuery: '加班餐费补贴申请',
+      },
+    ]);
+    const sourcesEvents = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'data-sources',
+    ) as Array<{ data: unknown[] }>;
+    expect(sourcesEvents.map((e) => e.data)).toEqual([[], [expect.objectContaining({ index: 1, documentId: 'doc-b' })]]);
+    expect(types.filter((t) => t === 'source-document')).toHaveLength(1);
+    const statuses = events
+      .filter((e) => e !== '[DONE]' && e.type === 'data-status')
+      .map((e) => (e as { data: { stage: string } }).data.stage);
+    expect(statuses).toEqual(['intent', 'rewrite']);
+    const rewriteOutput = events.find(
+      (e) =>
+        e !== '[DONE]' &&
+        e.type === 'tool-output-available' &&
+        (e as { toolCallId: string }).toolCallId === 'call_w1',
+    ) as { output: Record<string, unknown> };
+    expect(rewriteOutput.output).toEqual({
+      query: '加班餐费补贴申请',
+      previousQuery: '加班餐补',
+      reason: '资料不切题',
+      focus: '报销流程',
+    });
+    expect(types.filter((t) => t === 'tool-output-available')).toHaveLength(3);
+
+    const thirdBody = requestBody(fetchMock, 2);
+    expect(
+      thirdBody.messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id),
+    ).toEqual(['call_r1', 'call_w1']);
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-new',
+      '加班餐补怎么报',
+      '按餐费发票报销 [1]。',
+      [expect.objectContaining({ index: 1, documentId: 'doc-b' })],
+    );
+  });
+
+  it('本轮最多检索两次：第 3 次 retrieve_knowledge 直接返回上限错误', async () => {
+    const { service, retrieval, queryRewrite } = createDeps();
+    queryRewrite.gradeHits.mockResolvedValue({
+      ok: false,
+      reason: 'empty',
+      text: '未检索到资料',
+    });
+    retrieval.retrieve.mockResolvedValue([]);
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('换词');
+    const retrieveCall = (id: string, query: string) =>
+      toolStream({
+        id,
+        name: 'retrieve_knowledge',
+        arguments: JSON.stringify({ query }),
+      });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(retrieveCall('call_1', '第一次'))
+      .mockResolvedValueOnce(retrieveCall('call_2', '第二次'))
+      .mockResolvedValueOnce(retrieveCall('call_3', '第三次'))
+      .mockResolvedValueOnce(textStream({ content: '没有相关资料。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('问题'), user(), res);
+
+    expect(retrieval.retrieve).toHaveBeenCalledTimes(2);
+    const { events } = sseEvents(chunks);
+    const outputs = events
+      .filter((e) => e !== '[DONE]' && e.type === 'tool-output-available')
+      .map((e) => (e as { output: Record<string, unknown> }).output);
+    expect(outputs[0]).toMatchObject({ query: '第一次', insufficient: true });
+    expect(outputs[1]).toMatchObject({ query: '第二次', insufficient: true });
+    expect(outputs[2]).toEqual({
+      query: '第三次',
+      items: [],
+      insufficient: true,
+      error: '本轮知识库最多检索两次，请根据已有评估作答或联网',
+    });
+  });
+
+  it('两次都切题时 data-sources 累计、编号续接，source-document 只推新增', async () => {
+    const { service, retrieval } = createDeps();
+    retrieval.retrieve
+      .mockResolvedValueOnce([hit('a'), hit('b')])
+      .mockResolvedValueOnce([hit('c')]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"第一次"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_2',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"第二次"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '见 [1][3]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('问题'), user(), res);
+
+    const { events } = sseEvents(chunks);
+    const sourcesEvents = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'data-sources',
+    ) as Array<{ data: Array<{ index: number; documentId: string }> }>;
+    expect(sourcesEvents).toHaveLength(2);
+    expect(sourcesEvents[0].data.map((s) => s.index)).toEqual([1, 2]);
+    expect(sourcesEvents[1].data.map((s) => s.index)).toEqual([1, 2, 3]);
+    expect(sourcesEvents[1].data.map((s) => s.documentId)).toEqual([
+      'doc-a',
+      'doc-b',
+      'doc-c',
+    ]);
+    const sourceDocs = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'source-document',
+    ) as Array<{ title: string }>;
+    expect(sourceDocs.map((e) => e.title)).toEqual([
+      '[1] 文档-a',
+      '[2] 文档-b',
+      '[3] 文档-c',
+    ]);
+  });
+
+  it('rewrite_query：未检索 / 已切题 / 改不出新词时返回 error', async () => {
+    const { service, queryRewrite } = createDeps();
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'w0',
+          name: 'rewrite_query',
+          arguments: '{}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"年假"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'w1',
+          name: 'rewrite_query',
+          arguments: '{}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '年假 5 天 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('年假'), user(), res);
+
+    expect(queryRewrite.rewriteAfterRetrieve).not.toHaveBeenCalled();
+    const { events } = sseEvents(chunks);
+    const outputs = events
+      .filter((e) => e !== '[DONE]' && e.type === 'tool-output-available')
+      .map((e) => ({
+        id: (e as { toolCallId: string }).toolCallId,
+        output: (e as { output: unknown }).output,
+      }));
+    expect(outputs).toEqual([
+      { id: 'w0', output: { error: '请先调用 retrieve_knowledge' } },
+      expect.objectContaining({ id: 'r1' }),
+      {
+        id: 'w1',
+        output: { error: '当前资料已切题，无需改写', query: '年假' },
+      },
+    ]);
+    const statuses = events
+      .filter((e) => e !== '[DONE]' && e.type === 'data-status')
+      .map((e) => (e as { data: { stage: string } }).data.stage);
+    expect(statuses).toEqual(['intent']);
+  });
+
+  it('不切题但改写不出新检索词：rewrite_query 返回 error，且发过 rewrite 状态', async () => {
+    const { service, queryRewrite, retrieval } = createDeps();
+    retrieval.retrieve.mockResolvedValue([]);
+    queryRewrite.gradeHits.mockResolvedValue({
+      ok: false,
+      reason: 'empty',
+      text: '未检索到资料',
+    });
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"年假"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'w1',
+          name: 'rewrite_query',
+          arguments: '{}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '不知道。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('年假'), user(), res);
+
+    const { events } = sseEvents(chunks);
+    const rewriteOutput = events.find(
+      (e) =>
+        e !== '[DONE]' &&
+        e.type === 'tool-output-available' &&
+        (e as { toolCallId: string }).toolCallId === 'w1',
+    ) as { output: unknown };
+    expect(rewriteOutput.output).toEqual({
+      error: '无法改写出与上次不同的检索词',
+      previousQuery: '年假',
+      reason: '未检索到资料',
+    });
+    const statuses = events
+      .filter((e) => e !== '[DONE]' && e.type === 'data-status')
+      .map((e) => (e as { data: { stage: string } }).data.stage);
+    expect(statuses).toEqual(['intent', 'rewrite']);
+  });
+
+  it('检索抛错：data-eval error、不写 data-sources，工具输出带 error 继续回答', async () => {
+    const { service, retrieval, sessions } = createDeps();
+    retrieval.retrieve.mockRejectedValue(new Error('es down'));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"年假"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '检索暂时不可用。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('年假'), user(), res);
+
+    const { events, types } = sseEvents(chunks);
+    const evalEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-eval',
+    ) as { data: Record<string, unknown> };
+    expect(evalEvent.data).toEqual({
+      ok: false,
+      reason: 'error',
+      text: '检索失败',
+      retried: false,
+      query: '年假',
+    });
+    expect(types).not.toContain('data-sources');
+    const outputEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'tool-output-available',
+    ) as { output: Record<string, unknown> };
+    expect(outputEvent.output).toEqual({
+      query: '年假',
+      items: [],
+      error: '检索失败',
+      insufficient: true,
+      eval: {
+        ok: false,
+        reason: 'error',
+        text: '检索失败',
+        retried: false,
+        query: '年假',
+      },
+    });
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-new',
+      '年假',
+      '检索暂时不可用。',
+      [],
+    );
+  });
+
+  it('web 意图：只挂 web_search，工具循环执行并返回 items', async () => {
+    const { service, retrieval, sessions, webSearch, queryRewrite } =
+      createDeps();
+    queryRewrite.classify.mockResolvedValue(webPlan('最新政策'));
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_1',
+          name: 'web_search',
+          arguments: '{"query":"最新政策","count":2}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '网页显示新政策 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('联网查最新政策'), user(), res);
+
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
     expect(webSearch.search).toHaveBeenCalledWith('最新政策', 2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const { types, events } = sseEvents(chunks);
+    const firstBody = requestBody(fetchMock, 0);
+    expect(firstBody.tools?.map((tool) => tool.function.name)).toEqual([
+      'web_search',
+    ]);
+    expect(firstBody.messages.at(-1)?.content).toBe(
+      '用户问题：联网查最新政策',
+    );
+    const { events, types } = sseEvents(chunks);
+    const intentEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-intent',
+    ) as { data: Record<string, unknown> };
+    expect(intentEvent.data).toEqual({
+      intent: 'web',
+      label: '联网搜索',
+      query: '最新政策',
+      allowRetrieve: false,
+      allowWeb: true,
+    });
     expect(types.slice(-9)).toEqual([
       'tool-input-start',
       'tool-input-delta',
@@ -644,29 +1148,12 @@ describe('AiStreamService', () => {
       'finish',
       '[DONE]',
     ]);
-    const inputEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'tool-input-available',
-    ) as { toolName: string; input: unknown };
-    expect(inputEvent.toolName).toBe('web_search');
-    expect(inputEvent.input).toEqual({ query: '最新政策', count: 2 });
     const outputEvent = events.find(
       (e) => e !== '[DONE]' && e.type === 'tool-output-available',
     ) as { output: { items: Array<{ title: string }> } };
     expect(outputEvent.output.items[0].title).toBe('网页');
 
-    const secondBody = JSON.parse(
-      (fetchMock.mock.calls[1] as [string, RequestInit])[1].body as string,
-    ) as {
-      messages: Array<{
-        role: string;
-        content?: string | null;
-        tool_calls?: Array<{
-          id: string;
-          function: { name: string; arguments: string };
-        }>;
-        tool_call_id?: string;
-      }>;
-    };
+    const secondBody = requestBody(fetchMock, 1);
     expect(secondBody.messages.map((m) => m.role)).toEqual([
       'system',
       'user',
@@ -687,38 +1174,90 @@ describe('AiStreamService', () => {
       'u-1',
       's-new',
       '联网查最新政策',
-      '联网结果：网页 [1]。',
-      [expect.objectContaining({ index: 1 })],
+      '网页显示新政策 [1]。',
+      [],
     );
   });
 
-  it('工具循环最多调用 4 次模型，超出后直接结束', async () => {
-    const { service, sessions, webSearch } = createDeps();
-    const toolStream = () =>
-      upstreamResponse([
-        chunk({
-          tool_calls: [
-            {
-              index: 0,
-              id: 'call_loop',
-              function: { name: 'web_search', arguments: '{"query":"循环"}' },
-            },
-          ],
+  it('kb_then_web 意图挂载三个工具；库不足后可继续 web_search', async () => {
+    const { service, retrieval, webSearch, queryRewrite } = createDeps();
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb_then_web',
+      label: '知识库，不足则联网',
+      query: '今日汇率制度',
+      allowRetrieve: true,
+      allowWeb: true,
+    });
+    retrieval.retrieve.mockResolvedValue([]);
+    queryRewrite.gradeHits.mockResolvedValue({
+      ok: false,
+      reason: 'empty',
+      text: '未检索到资料',
+    });
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('汇率制度 公开信息');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"今日汇率制度"}',
         }),
-        'data: [DONE]\n\n',
-      ]);
-    const fetchMock = vi.fn(() => Promise.resolve(toolStream()));
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'w1',
+          name: 'rewrite_query',
+          arguments: '{}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'r2',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"汇率制度 公开信息"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'web1',
+          name: 'web_search',
+          arguments: '{"query":"今日汇率"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '公开汇率见网页。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = createRes();
+
+    await service.streamChat(ask('今日汇率制度'), user(), res);
+
+    const firstBody = requestBody(fetchMock, 0);
+    expect(firstBody.tools?.map((tool) => tool.function.name)).toEqual([
+      'retrieve_knowledge',
+      'rewrite_query',
+      'web_search',
+    ]);
+    expect(retrieval.retrieve).toHaveBeenCalledTimes(2);
+    expect(webSearch.search).toHaveBeenCalledWith('今日汇率', 5);
+  });
+
+  it('工具循环最多调用 6 次模型，超出后直接结束', async () => {
+    const { service, sessions, webSearch, queryRewrite } = createDeps();
+    queryRewrite.classify.mockResolvedValue(webPlan('一直循环'));
+    const toolStreamRes = () =>
+      toolStream({
+        id: 'call_loop',
+        name: 'web_search',
+        arguments: '{"query":"循环"}',
+      });
+    const fetchMock = vi.fn(() => Promise.resolve(toolStreamRes()));
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '一直循环' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('一直循环'), user(), res);
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(webSearch.search).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(webSearch.search).toHaveBeenCalledTimes(6);
     const { types } = sseEvents(chunks);
     expect(types.slice(-2)).toEqual(['finish', '[DONE]']);
     expect(sessions.appendTurn).toHaveBeenCalledWith(
@@ -731,37 +1270,27 @@ describe('AiStreamService', () => {
   });
 
   it('工具参数非法 JSON、未知工具、web_search 抛错都降级为 error 输出', async () => {
-    const { service, sessions, webSearch } = createDeps();
+    const { service, sessions, webSearch, queryRewrite } = createDeps();
+    queryRewrite.classify.mockResolvedValue(webPlan('查询'));
     const toolRes = (id: string, name: string, args: string) =>
-      upstreamResponse([
-        chunk({
-          tool_calls: [
-            { index: 0, id, function: { name, arguments: args } },
-          ],
-        }),
-        'data: [DONE]\n\n',
-      ]);
+      toolStream({ id, name, arguments: args });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(toolRes('call_bad', 'web_search', 'not-json'))
-      .mockResolvedValueOnce(textStream({ content: '第一次 [1]' }))
+      .mockResolvedValueOnce(textStream({ content: '第一次' }))
       .mockResolvedValueOnce(toolRes('call_unknown', 'other_tool', '{}'))
-      .mockResolvedValueOnce(textStream({ content: '第二次 [1]' }))
+      .mockResolvedValueOnce(textStream({ content: '第二次' }))
       .mockResolvedValueOnce(
         toolRes('call_throw', 'web_search', '{"query":"会失败"}'),
       )
-      .mockResolvedValueOnce(textStream({ content: '第三次 [1]' }));
+      .mockResolvedValueOnce(textStream({ content: '第三次' }));
     vi.stubGlobal('fetch', fetchMock);
     webSearch.search.mockRejectedValueOnce(new Error('bocha down'));
 
     const outputs: unknown[] = [];
     for (const question of ['非法参数', '未知工具', '搜索抛错']) {
       const { res, chunks } = createRes();
-      await service.streamChat(
-        dto([{ role: 'user', parts: [{ type: 'text', text: question }] }]),
-        user(),
-        res,
-      );
+      await service.streamChat(ask(question), user(), res);
       const { events } = sseEvents(chunks);
       const outputEvent = events.find(
         (e) => e !== '[DONE]' && e.type === 'tool-output-available',
@@ -784,6 +1313,58 @@ describe('AiStreamService', () => {
     expect(sessions.appendTurn).toHaveBeenCalledTimes(3);
   });
 
+  it('chitchat 意图：请求体不带 tools / tool_choice，无 data-eval 与 data-sources', async () => {
+    const history: WorkingMessage[] = [
+      { role: 'user', content: '之前的问题' },
+      { role: 'assistant', content: '之前的回答' },
+    ];
+    const { service, retrieval, shortMemory, queryRewrite, webSearch } =
+      createDeps();
+    shortMemory.tryLoad.mockResolvedValue(history);
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'chitchat',
+      label: '闲聊',
+      query: '好的谢谢',
+      allowRetrieve: false,
+      allowWeb: false,
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(textStream({ content: '不客气。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(
+      dto([{ role: 'user', parts: [{ type: 'text', text: '好的谢谢' }] }], {
+        sessionId: 's-old',
+      }),
+      user(),
+      res,
+    );
+
+    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(webSearch.search).not.toHaveBeenCalled();
+    const body = requestBody(fetchMock);
+    expect('tools' in body).toBe(false);
+    expect('tool_choice' in body).toBe(false);
+    expect(body.messages[0].content).toContain('这是闲聊，直接回应');
+    expect(body.messages.at(-1)?.content).toBe('用户问题：好的谢谢');
+    const { types, events } = sseEvents(chunks);
+    expect(types).not.toContain('data-eval');
+    expect(types).not.toContain('data-sources');
+    expect(types).not.toContain('data-retrieve');
+    const intentEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-intent',
+    ) as { data: Record<string, unknown> };
+    expect(intentEvent.data).toEqual({
+      intent: 'chitchat',
+      label: '闲聊',
+      query: '好的谢谢',
+      allowRetrieve: false,
+      allowWeb: false,
+    });
+  });
+
   it('LLM_ENABLE_THINKING=false 时请求体不带 enable_thinking', async () => {
     const { service } = createDeps({
       config: {
@@ -794,19 +1375,13 @@ describe('AiStreamService', () => {
     });
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '回答 [1]。' }));
+      .mockResolvedValue(textStream({ content: '回答。' }));
     vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as Record<string, unknown>;
+    const body = requestBody(fetchMock);
     expect('enable_thinking' in body).toBe(false);
   });
 
@@ -815,32 +1390,31 @@ describe('AiStreamService', () => {
     sessions.appendTurn.mockRejectedValue(new Error('db down'));
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(textStream({ content: '回答 [1]。' })),
+      vi.fn().mockResolvedValue(textStream({ content: '回答。' })),
     );
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
     const { types } = sseEvents(chunks);
     expect(types).not.toContain('error');
     expect(types.slice(-2)).toEqual(['finish', '[DONE]']);
   });
 
-  it('有历史：先发 rewrite 状态再发 retrieve 状态，改写 query 用于检索与 data-retrieve', async () => {
+  it('有历史：classify 带历史，建议检索词写进 human；长期记忆查原问题', async () => {
     const history: WorkingMessage[] = [
       { role: 'user', content: '出差五千谁加签' },
       { role: 'assistant', content: '总监 [1]' },
     ];
-    const { service, retrieval, sessions, shortMemory, longMemory, queryRewrite } =
+    const { service, sessions, shortMemory, longMemory, queryRewrite } =
       createDeps();
     shortMemory.tryLoad.mockResolvedValue(history);
-    queryRewrite.rewrite.mockResolvedValue({
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
       query: '出差五千找谁加签',
-      needRetrieve: true,
+      allowRetrieve: true,
+      allowWeb: false,
     });
     const fetchMock = vi
       .fn()
@@ -850,49 +1424,36 @@ describe('AiStreamService', () => {
     const currentUser = user();
 
     await service.streamChat(
-      dto(
-        [{ role: 'user', parts: [{ type: 'text', text: '那这个找谁？' }] }],
-        { sessionId: 's-old', topK: 3 },
-      ),
+      dto([{ role: 'user', parts: [{ type: 'text', text: '那这个找谁？' }] }], {
+        sessionId: 's-old',
+        topK: 3,
+      }),
       currentUser,
       res,
     );
 
     expect(shortMemory.tryLoad).toHaveBeenCalledWith('u-1', 's-old');
     expect(sessions.listRecentMessages).not.toHaveBeenCalled();
-    expect(queryRewrite.rewrite).toHaveBeenCalledWith('那这个找谁？', history);
-    expect(retrieval.retrieve).toHaveBeenCalledWith(
-      '出差五千找谁加签',
-      3,
-      currentUser,
-    );
+    expect(queryRewrite.classify).toHaveBeenCalledWith('那这个找谁？', history);
     expect(longMemory.search).toHaveBeenCalledWith(
       'u-1',
       's-old',
-      '出差五千找谁加签',
+      '那这个找谁？',
     );
 
     const { types, events } = sseEvents(chunks);
-    expect(types.slice(0, 6)).toEqual([
+    expect(types.slice(0, 4)).toEqual([
       'start',
       'data-session',
       'data-status',
-      'data-status',
-      'data-retrieve',
-      'data-sources',
+      'data-intent',
     ]);
-    const statuses = events
-      .filter((e) => e !== '[DONE]' && e.type === 'data-status')
-      .map((e) => (e as { data: { stage: string } }).data.stage);
-    expect(statuses).toEqual(['rewrite', 'retrieve']);
-    const retrieveEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'data-retrieve',
+    const intentEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'data-intent',
     ) as { data: { query: string } };
-    expect(retrieveEvent.data.query).toBe('出差五千找谁加签');
+    expect(intentEvent.data.query).toBe('出差五千找谁加签');
 
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
+    const body = requestBody(fetchMock);
     expect(body.messages.map((m) => m.role)).toEqual([
       'system',
       'user',
@@ -901,7 +1462,9 @@ describe('AiStreamService', () => {
     ]);
     expect(body.messages[1].content).toBe('出差五千谁加签');
     expect(body.messages[2].content).toBe('总监 [1]');
-    expect(body.messages[3].content).toContain('用户问题：那这个找谁？');
+    expect(body.messages[3].content).toBe(
+      '建议检索词（可按问题改写后再检索）：出差五千找谁加签\n\n用户问题：那这个找谁？',
+    );
 
     expect(shortMemory.appendTurn).toHaveBeenCalledWith(
       'u-1',
@@ -926,15 +1489,14 @@ describe('AiStreamService', () => {
     ]);
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '新回答 [1]。' }));
+      .mockResolvedValue(textStream({ content: '新回答。' }));
     vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
     await service.streamChat(
-      dto(
-        [{ role: 'user', parts: [{ type: 'text', text: '新问题' }] }],
-        { sessionId: 's-old' },
-      ),
+      dto([{ role: 'user', parts: [{ type: 'text', text: '新问题' }] }], {
+        sessionId: 's-old',
+      }),
       user(),
       res,
     );
@@ -952,62 +1514,15 @@ describe('AiStreamService', () => {
         { role: 'assistant', content: '旧回答' },
       ],
       '新问题',
-      '新回答 [1]。',
+      '新回答。',
     );
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
+    const body = requestBody(fetchMock);
     expect(body.messages.map((m) => m.role)).toEqual([
       'system',
       'user',
       'assistant',
       'user',
     ]);
-  });
-
-  it('改写 needRetrieve=false：无 retrieve 状态、不检索、prompt 无无召回提示', async () => {
-    const history: WorkingMessage[] = [
-      { role: 'user', content: '之前的问题' },
-      { role: 'assistant', content: '之前的回答' },
-    ];
-    const { service, retrieval, shortMemory, queryRewrite } = createDeps();
-    shortMemory.tryLoad.mockResolvedValue(history);
-    queryRewrite.rewrite.mockResolvedValue({
-      query: '好的谢谢',
-      needRetrieve: false,
-    });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(textStream({ content: '不客气。' }));
-    vi.stubGlobal('fetch', fetchMock);
-    const { res, chunks } = createRes();
-
-    await service.streamChat(
-      dto(
-        [{ role: 'user', parts: [{ type: 'text', text: '好的谢谢' }] }],
-        { sessionId: 's-old' },
-      ),
-      user(),
-      res,
-    );
-
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
-    const { types, events } = sseEvents(chunks);
-    expect(types).toContain('data-status');
-    expect(
-      events
-        .filter((e) => e !== '[DONE]' && e.type === 'data-status')
-        .map((e) => (e as { data: { stage: string } }).data.stage),
-    ).toEqual(['rewrite']);
-    const retrieveEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'data-retrieve',
-    ) as { data: { query: string; items: unknown[] } };
-    expect(retrieveEvent.data).toEqual({ query: '好的谢谢', items: [] });
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages.at(-1)?.content).toBe('用户问题：好的谢谢');
-    expect(body.messages.at(-1)?.content).not.toContain('没有召回');
   });
 
   it('长期记忆命中：LLM messages 顺序为 system → 记忆块 → 历史 → user', async () => {
@@ -1023,15 +1538,14 @@ describe('AiStreamService', () => {
     longMemory.buildSystemMessage.mockReturnValue('记忆块');
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '回答 [1]。' }));
+      .mockResolvedValue(textStream({ content: '回答。' }));
     vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
     await service.streamChat(
-      dto(
-        [{ role: 'user', parts: [{ type: 'text', text: '问题' }] }],
-        { sessionId: 's-old' },
-      ),
+      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }], {
+        sessionId: 's-old',
+      }),
       user(),
       res,
     );
@@ -1040,9 +1554,7 @@ describe('AiStreamService', () => {
       user: ['用户是成都研发后端'],
       session: ['本轮看差旅'],
     });
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
+    const body = requestBody(fetchMock);
     expect(body.messages.map((m) => m.role)).toEqual([
       'system',
       'system',
@@ -1062,11 +1574,7 @@ describe('AiStreamService', () => {
     );
     const { res, chunks } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
     expect(shortMemory.appendTurn).not.toHaveBeenCalled();
     expect(longMemory.rememberTurn).toHaveBeenCalledWith(
@@ -1091,11 +1599,7 @@ describe('AiStreamService', () => {
     );
     const { res } = createRes();
 
-    await service.streamChat(
-      dto([{ role: 'user', parts: [{ type: 'text', text: '问题' }] }]),
-      user(),
-      res,
-    );
+    await service.streamChat(ask('问题'), user(), res);
 
     expect(shortMemory.appendTurn).not.toHaveBeenCalled();
     expect(longMemory.rememberTurn).not.toHaveBeenCalled();

@@ -29,7 +29,7 @@
 
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [x] v16 短期/长期记忆 + 查询改写（commit 37e1abb · tag learn-v16；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
-- [ ] v17 Agentic RAG 工具循环
+- [x] v17 Agentic RAG 工具循环（commit 待提交 · tag learn-v17；任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)）
 - [ ] v18 图谱与检索调优
 
 ## 阶段 E · 上线能力
@@ -41,6 +41,34 @@
 ---
 
 ## 当前任务
+
+**v17 已完成** ✅ — 任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)（commit 待提交 · tag learn-v17）
+
+目标：把 RAG 对话从「单次改写 + 单次检索」升级为 Agentic RAG 工具循环——
+前置意图路由（chitchat / profile / kb / web / kb_then_web）决定可检索 /
+可联网工具集与检索词；检索后由 LLM 评估命中是否切题，不切题时改写换词
+最多再查一次（共两次）；普通与流式对话统一按意图走检索、评估、改写、
+按需联网，流式以原生 function calling 暴露 `retrieve_knowledge` /
+`rewrite_query` / `web_search` 并下发 `data-intent` / `data-eval` /
+工具事件 / 累计 `data-sources`；未配置 LLM / 评估或改写失败全部安全回退；
+不引入新依赖、不改数据库。
+
+- [x] T1 ChatQueryRewriteService（五意图 `CHAT_INTENTS` + zod schema；`classify` 无历史也调用 LLM，失败 / 非 JSON / 无 Key 回退 `kb` + 原问题；`gradeHits` 空命中不调 LLM、无 Key 放行、调用失败按有召回放行；`rewriteAfterRetrieve` 归一化空白并用 `distinctQuery` 拒绝同词 / 空词，失败回退原问题；保留 `rewrite` 兼容，build 通过）
+- [x] T2 agentic-retrieve（`retrieveAndGrade` 单次检索 + 评估，空 query 回退问题，检索抛错返回 `eval.reason='error'` 不调评估；`retrieveUntilRelevant` 最多两次、ok / error 即停、改写为空不二查；`RetrieveEval` 原因枚举 `ok | retried_ok | empty | retried_empty | irrelevant | retried_irrelevant | error`，build 通过）
+- [x] T3 AiChatService 非流式 Agentic RAG（classify → `retrieveUntilRelevant` → `allowWeb && (!allowRetrieve || kbInsufficient)` 时联网 → 固定话术仅 `intent==='kb' && kbInsufficient` 触发且仍落库 / 短记忆 / rememberTurn；按意图拼 system prompt 与知识库 / 联网上下文；长期记忆 search 使用 `plan.query`；无 Key 503 语义不变；构造注入 WebSearchService，build 通过）
+- [x] T4 AiStreamService 工具与循环（按 `allowRetrieve` 挂 `retrieve_knowledge` + `rewrite_query`、按 `allowWeb` 挂 `web_search`，无工具时请求体不带 `tools` / `tool_choice`；`MAX_MODEL_CALLS=6`；单轮最多两次知识库检索，第三次直接返回上限 error 且不调检索；rewrite 未先检索 / 已切题 / 改不出新词返回 error；检索结果编号接续累计 `persistSources` 并更新 `data-sources` + 新增 `source-document`；上下文摘录 800 字，build 通过）
+- [x] T5 AiStreamService 事件协议与收尾（移除 `data-retrieve`，顺序 `start → data-session → data-status(intent) → data-intent → tool-* → data-eval → data-sources → source-document → tool-output-available → text-* → finish → [DONE]`；`data-status(rewrite)` 仅在真正改写时发；长期记忆 search 用原问题，human 消息含建议检索词；最终引用严格按回答 `[n]` 过滤 `persistSources`，空回答兜底「未能生成回答。」；上游失败发 `error + finish` 不落库；appendTurn 异常只 warn 仍 rememberTurn，build 通过）
+- [x] T6 单元测试 + build / lint / test（新增 `agentic-retrieve.spec.ts`，更新 `chat-query-rewrite` / `ai-chat` / `ai-stream` spec；37 个文件 / 433 条用例全绿；build 通过；lint 仅剩既有 5 条 `document.service.ts` `no-misused-spread` 告警）
+- [x] T7 E2E / 清理（91 项断言全通过：基线 3 / 启动 2 / 登录 1 / 无 Key 3102 5 / 测试文档 7 / ACL 3 / 非流式意图 26 / 流式 33 / 回归 4 / 降级 3 / 清理 4；覆盖五意图、评估 / 改写回退、Bocha / 上游 500、流式事件顺序、工具挂载、两轮检索、次数上限、6 次模型调用、引用过滤、长期 / 短期记忆与删除清理；真实 E2E 日志已生成 3 张终端截图并 push 到画布「18 · v17 E2E 实测截图」区块；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES `kh_chunk` / `kh_document` 0、Neo4j 0、Redis 测试前缀为空且 DBSIZE 0；3100/3101/3102/4011/4012/4013 端口释放，临时目录已删）
+- [x] T8 文档 / PROGRESS / 画布（任务卡 §11.1 实测结果、PROGRESS v17 小节、画布 v17 区块、阶段 D 版本行与 E2E 实测截图区块已同步；后续版本 E2E 验证都要把截图 push 到画布；commit 待提交 · tag learn-v17）
+
+v17 规划要点：
+
+- **意图先路由，工具按意图挂载**：`classify` 输出五意图与 `standalone_query`，`allowRetrieve = kb | kb_then_web`、`allowWeb = web | kb_then_web`；无 LLM Key / 超时 / 非 JSON / 字段错误回退 `kb` + 原问题，非流式与流式都先 classify（流式无历史也 classify）；记忆检索：非流式用 `plan.query`，流式长期记忆用原问题；
+- **检索评估是增强不是依赖**：`gradeHits` 空命中直接 `empty` 不调 LLM、无 Key / 调用失败放行；不切题才 `rewriteAfterRetrieve` 换词（归一化空白、拒绝空词与同词、失败回退原问题），最多两次检索：`ok/error` 即停，改写为空不二查；非流式 `retrieveUntilRelevant` 与流式工具循环都遵守此上限；
+- **非流式与流式职责分离**：非流式在服务端跑完「检索 → 评估 → 改写 → 再查」再决定联网，固定无命中话术只在 `intent==='kb' && kbInsufficient` 触发；流式不预检索，由模型驱动工具循环（最多 6 次模型调用、最多 2 次 `retrieve_knowledge`，第 3 次返回上限 error 不产生 `data-eval`），`data-eval` / `data-sources` / `source-document` 由工具执行产生，`data-sources` 每次下发累计来源，编号跨轮续接；
+- **流式引用严格过滤**：最终只保存回答中实际 `[n]` 命中的 `persistSources`，无引用 / 越界为 `[]`；非流式无有效引用沿用回退全部 hits；上游失败不落库 / 不写短记忆 / 不 rememberTurn，落库异常只 warn 仍 rememberTurn；
+- 已知限制：意图与评估均为额外 LLM 调用增加首轮延迟、评估只看标题 + 180 字摘录可能误判、改写仅一次最多两次检索、流式工具循环由提示约束不做强制拦截、非流式与流式两套实现存在细微差异、`data-retrieve` 移除需前端改用 `data-intent` + `data-eval` + 工具事件、图谱仍不参与对话（详见任务卡 §12）。
 
 **v16 已完成** ✅ — 任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)（commit 37e1abb · tag learn-v16）
 

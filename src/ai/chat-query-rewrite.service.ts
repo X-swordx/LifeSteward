@@ -3,31 +3,107 @@ import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import { compactRewriteContext, type WorkingMessage } from './chat-memory.util.js';
 import { extractCompletionContent, parseJsonObject } from './chat-json.util.js';
+import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
 
-const rewriteSchema = z.object({
-  standalone_query: z.string(),
-  need_retrieve: z.boolean(),
-});
+export const CHAT_INTENTS = [
+  'chitchat',
+  'profile',
+  'kb',
+  'web',
+  'kb_then_web',
+] as const;
 
-const REWRITE_PROMPT =
-  '你是企业知识库的检索改写器。根据对话把当前问题改写成一条可独立检索的短查询。\n' +
-  '\n' +
-  '## 要求\n' +
-  '- 消解「这个 / 那个 / 谁负责 / 怎么办」等指代，补全省略的主题\n' +
-  '- 只保留检索需要的实体、事项、动作，一句中文，尽量不超过 40 字\n' +
-  '- 不要编造上文没出现的专有名词、条款号、系统名\n' +
-  '- 不要复述助手给出的制度条文、时限、流程细节\n' +
-  '- 当前问题已经完整、不依赖上文时，standalone_query 用原问题略作精炼即可\n' +
-  '- 寒暄、致谢、与知识库无关 → need_retrieve=false，standalone_query 仍给原问题\n' +
-  '- 只输出 JSON：{"standalone_query":"...","need_retrieve":true}，不要输出解释或其他文字';
+export type ChatIntent = (typeof CHAT_INTENTS)[number];
+
+export type ChatRoutePlan = {
+  intent: ChatIntent;
+  label: string;
+  query: string;
+  allowRetrieve: boolean;
+  allowWeb: boolean;
+};
 
 export type RetrieveQueryPlan = {
   query: string;
   needRetrieve: boolean;
 };
 
+export type HitGrade = {
+  ok: boolean;
+  reason: 'empty' | 'relevant' | 'irrelevant';
+  text: string;
+};
+
+const INTENT_LABEL: Record<ChatIntent, string> = {
+  chitchat: '闲聊',
+  profile: '个人偏好',
+  kb: '知识库',
+  web: '联网搜索',
+  kb_then_web: '知识库，不足则联网',
+};
+
+const routeSchema = z.object({
+  intent: z.enum(CHAT_INTENTS),
+  standalone_query: z.string(),
+});
+
+const gradeSchema = z.object({
+  relevant: z.boolean(),
+  reason: z.string(),
+});
+
+const retryRewriteSchema = z.object({
+  query: z.string(),
+});
+
+const ROUTE_PROMPT =
+  '你是企业知识库助手的意图路由器。根据对话历史和当前问题，判断本轮意图并改写检索词。\n' +
+  '\n' +
+  '## 意图\n' +
+  '- chitchat：问好、致谢、道别、与知识库无关的闲聊\n' +
+  '- profile：只问或修改用户自己的称呼、部门、岗位、回答偏好（例如「我是哪个部门」「以后回答短一点」）\n' +
+  '- kb：公司制度、流程、岗位职责、内部系统、业务规范\n' +
+  '- web：只要公开时效信息（例如汇率、天气、新闻），不需要公司内部资料\n' +
+  '- kb_then_web：先查公司知识库，库里的资料不够时再联网补充\n' +
+  '\n' +
+  '## 易混\n' +
+  '- 「我是哪个部门」是问用户自己的信息，属于 profile；「预算审核员属于哪个部门」是问岗位职责，属于 kb\n' +
+  '- 「以后回答短一点」是对回答风格的要求，属于 profile\n' +
+  '- 记忆里的用户部门、偏好只作背景，不改变当前问题的意图类型\n' +
+  '\n' +
+  '## standalone_query\n' +
+  '- 若是知识库问题，消解「这个 / 那个 / 它 / 那次」等指代，补全省略的主语或事项，写成可独立检索的一句中文，尽量不超过 40 字\n' +
+  '- 只保留检索需要的实体、事项、动作，不要编造上文没有出现的专有名词、条款号、系统名\n' +
+  '- 不要复述助手给出的制度条文、时限、流程细节\n' +
+  '- chitchat / profile / web 类问题：standalone_query 直接用当前问题，不要改写\n' +
+  '- 只输出 JSON：{"intent":"kb","standalone_query":"..."}，不要输出解释或其他文字';
+
+const GRADE_PROMPT =
+  '你是企业知识库的检索评估员。判断下面命中的资料是否能支持回答用户问题。\n' +
+  '\n' +
+  '## 判定\n' +
+  '- relevant=true：资料与问题属于同一主题，或涉及同一制度、政策、岗位、流程，可用来回答问题\n' +
+  '- relevant=false：资料只是字面有相同词语但主题不同（例如问「加班餐补怎么报」，命中「差旅报销制度」），或只是泛泛提及、无法支持回答\n' +
+  '- 只根据给出的标题和摘录判断，不要假设知识库里还有别的文档\n' +
+  '- 不要因为资料提到相关词语就判为切题\n' +
+  '- 只输出 JSON：{"relevant":true,"reason":"一句话理由"}，不要输出解释或其他文字';
+
+const RETRY_REWRITE_PROMPT =
+  '你是企业知识库的检索改写器。上次检索没有找到切题资料，请换一种检索问法。\n' +
+  '\n' +
+  '## 要求\n' +
+  '- 紧扣用户的原始问题，不要偏离主题\n' +
+  '- 不要重复上次的检索词\n' +
+  '- 可以换同义词、调整语序、补全用户问题里已有的实体或动作\n' +
+  '- 不要编造上文没有出现的条款号、系统名或专有名词\n' +
+  '- 输出一句中文短查询，不超过 40 字\n' +
+  '- 只输出 JSON：{"query":"新的检索词"}，不要输出解释或其他文字';
+
 /**
- * 检索前把追问改写成独立短查询。未配置 LLM 或改写失败时回退原文。
+ * 对话前置的意图路由与检索质量评估：
+ * classify 决定意图与检索词；gradeHits 判断命中是否切题；
+ * rewriteAfterRetrieve 在不足时换词再查。
+ * 未配置 LLM 或调用失败时全部安全回退。
  */
 @Injectable()
 export class ChatQueryRewriteService {
@@ -56,58 +132,174 @@ export class ChatQueryRewriteService {
       Number.isFinite(timeout) && timeout > 0 ? timeout : 15000;
   }
 
+  async classify(
+    question: string,
+    history: WorkingMessage[],
+  ): Promise<ChatRoutePlan> {
+    const fallback = this.toPlan('kb', question);
+    if (!this.apiKey) return fallback;
+
+    const context = compactRewriteContext(history);
+    const userContent = context
+      ? `对话：\n${context}\n\n当前问题：${question}`
+      : `当前问题：${question}`;
+    try {
+      const parsed = await this.callJson(
+        routeSchema,
+        ROUTE_PROMPT,
+        userContent,
+      );
+      const query = parsed.standalone_query.trim() || question;
+      const plan = this.toPlan(parsed.intent, query);
+      this.logger.log(`意图：${plan.intent} query=${plan.query.slice(0, 80)}`);
+      return plan;
+    } catch (error) {
+      this.logger.warn(
+        `意图识别失败，按知识库处理：${error instanceof Error ? error.message : String(error)}`,
+      );
+      return fallback;
+    }
+  }
+
   async rewrite(
     question: string,
     history: WorkingMessage[],
   ): Promise<RetrieveQueryPlan> {
-    const fallback: RetrieveQueryPlan = { query: question, needRetrieve: true };
-    if (!history.length || !this.apiKey) return fallback;
+    const plan = await this.classify(question, history);
+    return { query: plan.query, needRetrieve: plan.allowRetrieve };
+  }
 
-    const context = compactRewriteContext(history);
-    if (!context) return fallback;
-
+  async gradeHits(question: string, hits: ChunkHit[]): Promise<HitGrade> {
+    if (!hits.length) {
+      return { ok: false, reason: 'empty', text: '未检索到资料' };
+    }
+    if (!this.apiKey) {
+      return {
+        ok: true,
+        reason: 'relevant',
+        text: '有召回（未配置评估模型）',
+      };
+    }
     try {
-      const response = await fetch(
-        `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`,
-        {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${this.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: this.model,
-            temperature: 0,
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: REWRITE_PROMPT },
-              {
-                role: 'user',
-                content: `对话：\n${context}\n\n当前问题：${question}`,
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(this.timeoutMs),
-        },
+      const parsed = await this.callJson(
+        gradeSchema,
+        GRADE_PROMPT,
+        `用户问题：${question}\n\n命中资料：\n${this.summarizeHits(hits)}`,
       );
-      if (!response.ok) {
-        const detail = (await response.text().catch(() => '')).slice(0, 200);
-        throw new Error(`status=${response.status} body=${detail}`);
-      }
-      const data: unknown = await response.json();
-      const parsed = rewriteSchema.parse(
-        parseJsonObject(extractCompletionContent(data)),
-      );
-      const query = parsed.standalone_query.trim() || question;
+      const ok = parsed.relevant;
+      const text =
+        parsed.reason.trim() || (ok ? '资料切题' : '资料不切题');
       this.logger.log(
-        `检索改写：needRetrieve=${parsed.need_retrieve} query=${query.slice(0, 80)}`,
+        `检索评估：${ok ? '切题' : '不切题'} ${text.slice(0, 80)}`,
       );
-      return { query, needRetrieve: parsed.need_retrieve };
+      return { ok, reason: ok ? 'relevant' : 'irrelevant', text };
     } catch (error) {
       this.logger.warn(
-        `检索改写失败，使用原问题：${error instanceof Error ? error.message : String(error)}`,
+        `检索评估失败，按有召回放行：${error instanceof Error ? error.message : String(error)}`,
+      );
+      return {
+        ok: true,
+        reason: 'relevant',
+        text: '评估失败，按有召回处理',
+      };
+    }
+  }
+
+  async rewriteAfterRetrieve(
+    question: string,
+    previousQuery: string,
+    grade: HitGrade,
+    hits: ChunkHit[],
+  ): Promise<string> {
+    const fallback = this.distinctQuery(question, previousQuery);
+    if (!this.apiKey) return fallback;
+
+    const hitBlock = hits.length
+      ? `\n上次命中（不切题）：\n${this.summarizeHits(hits, 3)}`
+      : '\n上次无命中。';
+    try {
+      const parsed = await this.callJson(
+        retryRewriteSchema,
+        RETRY_REWRITE_PROMPT,
+        `用户问题：${question}\n上次检索词：${previousQuery}\n不足原因：${grade.text}${hitBlock}`,
+      );
+      const query = this.distinctQuery(
+        parsed.query.trim(),
+        previousQuery,
+      );
+      if (!query) return fallback;
+      this.logger.log(
+        `检索改写：${previousQuery.slice(0, 40)} → ${query.slice(0, 40)}`,
+      );
+      return query;
+    } catch (error) {
+      this.logger.warn(
+        `检索改写失败，回退原问题：${error instanceof Error ? error.message : String(error)}`,
       );
       return fallback;
     }
+  }
+
+  private async callJson<T>(
+    schema: z.ZodType<T>,
+    systemPrompt: string,
+    userContent: string,
+  ): Promise<T> {
+    const response = await fetch(
+      `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 200);
+      throw new Error(`status=${response.status} body=${detail}`);
+    }
+    const data: unknown = await response.json();
+    return schema.parse(parseJsonObject(extractCompletionContent(data)));
+  }
+
+  private toPlan(intent: ChatIntent, query: string): ChatRoutePlan {
+    const kb = intent === 'kb' || intent === 'kb_then_web';
+    return {
+      intent,
+      label: INTENT_LABEL[intent],
+      query,
+      allowRetrieve: kb,
+      allowWeb: intent === 'web' || intent === 'kb_then_web',
+    };
+  }
+
+  private summarizeHits(hits: ChunkHit[], limit = 5): string {
+    return hits
+      .slice(0, limit)
+      .map((hit, i) => {
+        const heading = hit.heading ? ` / ${hit.heading}` : '';
+        const score = Number.isFinite(hit.score) ? hit.score.toFixed(2) : '-';
+        const snippet = hit.content.replace(/\s+/g, ' ').trim().slice(0, 180);
+        return `${i + 1}. ${hit.documentTitle}${heading}（分=${score}）\n${snippet}`;
+      })
+      .join('\n');
+  }
+
+  private distinctQuery(next: string, previous: string): string {
+    const query = next.replace(/\s+/g, ' ').trim();
+    if (!query) return '';
+    if (query === previous.replace(/\s+/g, ' ').trim()) return '';
+    return query;
   }
 }

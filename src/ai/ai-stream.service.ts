@@ -9,7 +9,14 @@ import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { ChatSessionService } from './chat-session.service.js';
 import { ChatShortMemoryService } from './chat-short-memory.service.js';
 import { ChatLongMemoryService } from './chat-long-memory.service.js';
-import { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
+import {
+  ChatQueryRewriteService,
+  type ChatRoutePlan,
+} from './chat-query-rewrite.service.js';
+import {
+  retrieveAndGrade,
+  type GradedRetrieve,
+} from './agentic-retrieve.js';
 import { WebSearchService } from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
@@ -18,24 +25,62 @@ import type { ChatStreamDto } from './dto/chat-stream.dto.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
 
 const EXCERPT_LEN = 200;
-const MAX_MODEL_CALLS = 4;
+const MAX_MODEL_CALLS = 6;
 const DEFAULT_TITLE = '新对话';
 const QUESTION_TITLE_LEN = 30;
 
-const SYSTEM_PROMPT =
-  '你是企业知识库助手。优先根据「检索到的资料」回答。' +
-  '结合对话历史和记忆里的用户背景，但制度/流程以本轮资料为准，不要用记忆替代文档。' +
-  '没有检索资料且是寒暄时，直接回应，不必调用 web_search。' +
-  '资料不足、需要时效性或外部公开信息时，调用 web_search。' +
-  '依据资料的陈述句末标 [n]，与资料编号一致。' +
-  '联网结果用标题+链接说明，不要编造。资料不够就明确说不知道。';
+interface ToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
 
-const WEB_SEARCH_TOOL = {
+const RETRIEVE_KNOWLEDGE_TOOL: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'retrieve_knowledge',
+    description:
+      '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '适合检索的关键词或短句' },
+        topK: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
+          description: '条数，默认与请求一致',
+        },
+      },
+      required: ['query'],
+    },
+  },
+};
+
+const REWRITE_QUERY_TOOL: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'rewrite_query',
+    description:
+      '根据上次检索评估改写检索词。仅在 retrieve_knowledge 返回 insufficient 后调用，再把返回的 query 交给 retrieve_knowledge。',
+    parameters: {
+      type: 'object',
+      properties: {
+        focus: { type: 'string', description: '希望改写时强调的缺口，可空' },
+      },
+    },
+  },
+};
+
+const WEB_SEARCH_TOOL: ToolDefinition = {
   type: 'function',
   function: {
     name: 'web_search',
     description:
-      '联网搜索（Bocha）。知识库不足、需要最新公开信息或外部资料时再调用。不要用它替代知识库已有内容。',
+      '联网搜索公开信息（Bocha）。仅在知识库循环结束后仍 insufficient，或本轮只需公开时效信息时调用。不要用网页替代已切题的知识库资料。',
     parameters: {
       type: 'object',
       properties: {
@@ -69,6 +114,20 @@ interface ToolCallAccumulator {
   arguments: string;
 }
 
+interface TurnState {
+  retrieveCount: number;
+  lastRetrieve?: GradedRetrieve;
+}
+
+interface TurnToolContext {
+  question: string;
+  topK: number;
+  user: AuthUser;
+  res: ExpressResponse;
+  persistSources: ChatSource[];
+  state: TurnState;
+}
+
 interface UpstreamDelta {
   content?: unknown;
   reasoning_content?: unknown;
@@ -84,10 +143,9 @@ interface UpstreamChunk {
 }
 
 /**
- * SSE 流式问答：混合检索 → 原生 function calling（web_search）→ 流式转发。
- *
- * 不引入 LangChain / AI SDK，直接读取 OpenAI 兼容接口的上游 SSE，
- * 再以同语义的 data: JSON 事件转发给浏览器。
+ * SSE 流式问答：意图路由 → 按意图挂载知识库 / 改写 / 联网工具 →
+ * 原生 function calling 循环（最多 6 次模型调用、知识库最多两次检索）→
+ * 流式转发。不引入 LangChain / AI SDK。
  */
 @Injectable()
 export class AiStreamService {
@@ -158,77 +216,59 @@ export class AiStreamService {
       const history = await this.loadWorkingHistory(user.userId, session.id);
       persistHistory = history;
 
-      if (history.length) {
-        this.writeEvent(res, {
-          type: 'data-status',
-          data: { stage: 'rewrite', text: '正在理解问题…' },
-        });
-      }
-      const plan = await this.queryRewrite.rewrite(question, history);
-
-      if (plan.needRetrieve) {
-        this.writeEvent(res, {
-          type: 'data-status',
-          data: { stage: 'retrieve', text: '正在检索知识库…' },
-        });
-      }
-
-      const [hits, memHits] = await Promise.all([
-        plan.needRetrieve
-          ? this.retrieval.retrieve(plan.query, dto.topK ?? 5, user).catch((error) => {
-              const message =
-                error instanceof Error ? error.message : String(error);
-              this.logger.warn(`RAG 检索失败：${message}`);
-              return [] as ChunkHit[];
-            })
-          : Promise.resolve([] as ChunkHit[]),
-        this.longMemory.search(user.userId, session.id, plan.query),
-      ]);
-
-      const sources = this.toSources(hits);
       this.writeEvent(res, {
-        type: 'data-retrieve',
+        type: 'data-status',
+        data: { stage: 'intent', text: '正在识别意图…' },
+      });
+      const plan = await this.queryRewrite.classify(question, history);
+      this.writeEvent(res, {
+        type: 'data-intent',
         data: {
+          intent: plan.intent,
+          label: plan.label,
           query: plan.query,
-          items: sources.map((src) => ({
-            index: src.index,
-            documentId: src.documentId,
-            documentTitle: src.documentTitle,
-            heading: src.heading,
-          })),
+          allowRetrieve: plan.allowRetrieve,
+          allowWeb: plan.allowWeb,
         },
       });
-      this.writeEvent(res, { type: 'data-sources', data: sources });
-      for (const src of sources) {
-        this.writeEvent(res, {
-          type: 'source-document',
-          sourceId: src.documentId,
-          mediaType: 'text/markdown',
-          title: `[${src.index}] ${src.documentTitle}`,
-        });
-      }
+
+      const memHits = await this.longMemory.search(
+        user.userId,
+        session.id,
+        question,
+      );
+      const tools = buildToolsForPlan(plan);
+      const allowedNames = new Set(tools.map((tool) => tool.function.name));
+      const persistSources: ChatSource[] = [];
+      const state: TurnState = { retrieveCount: 0 };
 
       const memoryMsg = this.longMemory.buildSystemMessage(memHits);
+      const humanParts = [
+        plan.allowRetrieve
+          ? `建议检索词（可按问题改写后再检索）：${plan.query}`
+          : '',
+        `用户问题：${question}`,
+      ].filter(Boolean);
       const messages: ChatMessage[] = [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: systemForPlan(plan) },
         ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
         ...history.map((message) => ({
           role:
             message.role === 'user' ? ('user' as const) : ('assistant' as const),
           content: message.content,
         })),
-        {
-          role: 'user',
-          content: this.buildPrompt(question, hits, plan.needRetrieve),
-        },
+        { role: 'user', content: humanParts.join('\n\n') },
       ];
 
       let answerText = '';
       let modelCalls = 0;
       while (modelCalls < MAX_MODEL_CALLS) {
         modelCalls += 1;
-        const round = await this.callModelStream(messages, modelCalls, (event) =>
-          this.writeEvent(res, event),
+        const round = await this.callModelStream(
+          messages,
+          modelCalls,
+          tools,
+          (event) => this.writeEvent(res, event),
         );
         answerText += round.contentText;
         if (!round.toolCalls.length) break;
@@ -263,9 +303,21 @@ export class AiStreamService {
             input: parsed.input,
           });
 
-          const output = parsed.error
-            ? { query: '', items: [], error: parsed.error }
-            : await this.runTool(tc.name, parsed.input);
+          let output: unknown;
+          if (parsed.error) {
+            output = { query: '', items: [], error: parsed.error };
+          } else if (!allowedNames.has(tc.name)) {
+            output = { error: `未知工具：${tc.name}` };
+          } else {
+            output = await this.runTurnTool(tc.name, parsed.input, {
+              question,
+              topK: dto.topK ?? 5,
+              user,
+              res,
+              persistSources,
+              state,
+            });
+          }
 
           this.writeEvent(res, {
             type: 'tool-output-available',
@@ -282,7 +334,7 @@ export class AiStreamService {
       }
 
       const answer = answerText.trim();
-      const citedSources = citedSourcesFor(answer, sources);
+      const citedSources = citedSourcesFor(answer, persistSources);
       const finalAnswer = answer || '未能生成回答。';
       try {
         await this.sessions.appendTurn(
@@ -380,6 +432,7 @@ export class AiStreamService {
   private async callModelStream(
     messages: ChatMessage[],
     callNo: number,
+    tools: ToolDefinition[],
     onEvent: (event: unknown) => void,
   ): Promise<{
     contentText: string;
@@ -387,6 +440,17 @@ export class AiStreamService {
   }> {
     let response: Response;
     try {
+      const body: Record<string, unknown> = {
+        model: this.model,
+        temperature: 0.2,
+        stream: true,
+        ...(this.enableThinking ? { enable_thinking: true } : {}),
+        messages,
+      };
+      if (tools.length) {
+        body.tools = tools;
+        body.tool_choice = 'auto';
+      }
       response = await fetch(
         `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`,
         {
@@ -395,15 +459,7 @@ export class AiStreamService {
             'content-type': 'application/json',
             authorization: `Bearer ${this.apiKey}`,
           },
-          body: JSON.stringify({
-            model: this.model,
-            temperature: 0.2,
-            stream: true,
-            ...(this.enableThinking ? { enable_thinking: true } : {}),
-            messages,
-            tools: [WEB_SEARCH_TOOL],
-            tool_choice: 'auto',
-          }),
+          body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.timeoutMs),
         },
       );
@@ -556,13 +612,126 @@ export class AiStreamService {
     return { contentText, toolCalls: orderedToolCalls };
   }
 
-  private async runTool(
+  private async runTurnTool(
     name: string,
     input: Record<string, unknown>,
+    ctx: TurnToolContext,
   ): Promise<unknown> {
-    if (name !== 'web_search') {
-      return { error: `未知工具：${name}` };
+    if (name === 'retrieve_knowledge') {
+      return this.runRetrieveTool(input, ctx);
     }
+    if (name === 'rewrite_query') {
+      return this.runRewriteTool(input, ctx);
+    }
+    if (name === 'web_search') {
+      return this.runWebSearchTool(input);
+    }
+    return { error: `未知工具：${name}` };
+  }
+
+  private async runRetrieveTool(
+    input: Record<string, unknown>,
+    ctx: TurnToolContext,
+  ): Promise<unknown> {
+    const query = typeof input.query === 'string' ? input.query.trim() : '';
+    if (!query) {
+      return {
+        query: '',
+        items: [],
+        error: '缺少检索词 query',
+        insufficient: true,
+      };
+    }
+    if (ctx.state.retrieveCount >= 2) {
+      return {
+        query,
+        items: [],
+        insufficient: true,
+        error: '本轮知识库最多检索两次，请根据已有评估作答或联网',
+      };
+    }
+    ctx.state.retrieveCount += 1;
+    const result = await retrieveAndGrade({
+      question: ctx.question,
+      query,
+      topK: clampTopK(input.topK, ctx.topK),
+      user: ctx.user,
+      retrieval: this.retrieval,
+      rewrite: this.queryRewrite,
+      retried: ctx.state.retrieveCount > 1,
+      previousQuery: ctx.state.lastRetrieve?.usedQuery,
+    });
+    ctx.state.lastRetrieve = result;
+    const emit = (event: unknown) => this.writeEvent(ctx.res, event);
+    emit({ type: 'data-eval', data: result.eval });
+
+    if (result.eval.reason === 'error') {
+      this.logger.warn(`RAG 检索失败：${result.eval.text}`);
+      return {
+        query: result.usedQuery,
+        items: [],
+        error: result.eval.text,
+        insufficient: true,
+        eval: result.eval,
+      };
+    }
+    if (!result.eval.ok) {
+      return packRetrieveResult(
+        [],
+        result.usedQuery,
+        ctx.persistSources,
+        emit,
+        { insufficient: true, eval: result.eval },
+      );
+    }
+    return packRetrieveResult(
+      result.hits,
+      result.usedQuery,
+      ctx.persistSources,
+      emit,
+      { eval: result.eval },
+    );
+  }
+
+  private async runRewriteTool(
+    input: Record<string, unknown>,
+    ctx: TurnToolContext,
+  ): Promise<unknown> {
+    const last = ctx.state.lastRetrieve;
+    if (!last) {
+      return { error: '请先调用 retrieve_knowledge' };
+    }
+    if (last.eval.ok) {
+      return { error: '当前资料已切题，无需改写', query: last.usedQuery };
+    }
+    this.writeEvent(ctx.res, {
+      type: 'data-status',
+      data: { stage: 'rewrite', text: '正在改写检索词…' },
+    });
+    const retryQuery = await this.queryRewrite.rewriteAfterRetrieve(
+      ctx.question,
+      last.usedQuery,
+      last.grade,
+      last.rawHits,
+    );
+    if (!retryQuery) {
+      return {
+        error: '无法改写出与上次不同的检索词',
+        previousQuery: last.usedQuery,
+        reason: last.eval.text,
+      };
+    }
+    return {
+      query: retryQuery,
+      previousQuery: last.usedQuery,
+      reason: last.eval.text,
+      focus: typeof input.focus === 'string' ? input.focus : undefined,
+    };
+  }
+
+  private async runWebSearchTool(
+    input: Record<string, unknown>,
+  ): Promise<unknown> {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     if (!query) {
       return { query: '', items: [], error: '缺少搜索关键词 query' };
@@ -581,43 +750,115 @@ export class AiStreamService {
       return { query, items: [], error: message };
     }
   }
+}
 
-  private toSources(hits: ChunkHit[]): ChatSource[] {
-    return hits.map((hit, i) => ({
-      index: i + 1,
-      documentId: hit.documentId,
-      documentTitle: hit.documentTitle,
-      heading: hit.heading,
-      excerpt: excerpt(hit.content),
-      score: hit.score,
-    }));
+function buildToolsForPlan(plan: ChatRoutePlan): ToolDefinition[] {
+  const tools: ToolDefinition[] = [];
+  if (plan.allowRetrieve) {
+    tools.push(RETRIEVE_KNOWLEDGE_TOOL, REWRITE_QUERY_TOOL);
   }
-
-  private buildPrompt(
-    question: string,
-    hits: ChunkHit[],
-    needRetrieve: boolean,
-  ): string {
-    if (!hits.length) {
-      return needRetrieve
-        ? `知识库没有召回到相关内容。\n\n用户问题：${question}`
-        : `用户问题：${question}`;
-    }
-    return `检索到的资料：\n${this.buildContext(hits)}\n\n用户问题：${question}`;
+  if (plan.allowWeb) {
+    tools.push(WEB_SEARCH_TOOL);
   }
+  return tools;
+}
 
-  private buildContext(hits: ChunkHit[]): string {
-    return hits
-      .map((src, i) => {
-        const heading = src.heading ? ` / ${src.heading}` : '';
+function systemForPlan(plan: ChatRoutePlan): string {
+  let prompt =
+    '你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。' +
+    '结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。' +
+    `本轮意图：${plan.label}。`;
+  if (plan.allowRetrieve) {
+    prompt +=
+      `建议检索词「${plan.query}」，可改写成更准的 query。` +
+      '循环：① retrieve_knowledge；② 若 eval.ok 则用 context 作答并标 [n]；' +
+      '③ 若 insufficient，先 rewrite_query，再用返回的新词再次 retrieve_knowledge（知识库最多两次）；' +
+      '④ 两次后仍不足再考虑联网。eval.ok 后不要再检索、不要改写。' +
+      '不要第三次 retrieve_knowledge。不要用记忆替代文档。';
+  } else {
+    prompt += '不要调用 retrieve_knowledge 或 rewrite_query。';
+  }
+  if (plan.intent === 'chitchat') {
+    prompt += '这是闲聊，直接回应，不要调用任何工具。';
+  } else if (plan.intent === 'profile') {
+    prompt += '这是个人偏好或身份问题，根据记忆回答，不要检索知识库。';
+  } else if (plan.intent === 'kb') {
+    prompt +=
+      '两次检索后仍 insufficient：明确说知识库没有相关内容，禁止编造制度，不要联网。';
+  } else if (plan.intent === 'web') {
+    prompt += '用 web_search 查公开信息，用标题+链接说明，不要编造。';
+  } else if (plan.intent === 'kb_then_web') {
+    prompt +=
+      '先走完知识库循环；两次后仍 insufficient 再 web_search。联网结果用标题+链接说明，不要把网页写成内部制度。';
+  }
+  if (!plan.allowWeb) {
+    prompt += '不要调用 web_search。';
+  }
+  prompt += '资料不够就明确说不知道。';
+  return prompt;
+}
+
+function packRetrieveResult(
+  hits: ChunkHit[],
+  query: string,
+  persistSources: ChatSource[],
+  writeEvent: (event: unknown) => void,
+  extra: Record<string, unknown> = {},
+): unknown {
+  const offset = persistSources.length;
+  const sources = hits.map((hit, i) => ({
+    index: offset + i + 1,
+    documentId: hit.documentId,
+    documentTitle: hit.documentTitle,
+    heading: hit.heading,
+    excerpt: excerpt(hit.content),
+    score: hit.score,
+  }));
+  persistSources.push(...sources);
+  writeEvent({ type: 'data-sources', data: persistSources });
+  for (const source of sources) {
+    writeEvent({
+      type: 'source-document',
+      sourceId: source.documentId,
+      mediaType: 'text/markdown',
+      title: `[${source.index}] ${source.documentTitle}`,
+    });
+  }
+  return {
+    query,
+    items: sources.map((source) => ({
+      index: source.index,
+      documentId: source.documentId,
+      documentTitle: source.documentTitle,
+      heading: source.heading,
+      excerpt: source.excerpt,
+    })),
+    context: hits
+      .map((hit, i) => {
+        const source = sources[i];
+        const heading = hit.heading ? ` / ${hit.heading}` : '';
         const snippet =
-          src.content.length > 800
-            ? `${src.content.slice(0, 800)}...`
-            : src.content;
-        return `[${i + 1}] ${src.documentTitle}${heading}\n${snippet}`;
+          hit.content.length > 800
+            ? `${hit.content.slice(0, 800)}...`
+            : hit.content;
+        return `[${source.index}] ${hit.documentTitle}${heading}\n${snippet}`;
       })
-      .join('\n\n');
+      .join('\n\n'),
+    ...extra,
+  };
+}
+
+function clampTopK(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(Math.max(Math.trunc(value), 1), 10);
   }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return Math.min(Math.max(Math.trunc(parsed), 1), 10);
+    }
+  }
+  return fallback;
 }
 
 function lastUserText(messages: ChatStreamDto['messages']): string {
