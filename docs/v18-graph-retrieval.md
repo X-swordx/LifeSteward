@@ -1203,7 +1203,8 @@ data: [DONE]
   `v18e2e_cap1_dkT0Tf` / `v18e2e_cap2_cxg0kI` / `v18e2e_cap3_ItmR2y` /
   `v18e2e_footer_EqmsgC`；v18 主区块共 28 个元素；阶段 D 版本行已更新为
   `v18 · 图谱与检索调优 ✅`；
-- 重拉验证：画布版本 223、元素 462、`--measure` 0 文本溢出；元素清单已保存
+- 重拉验证：画布版本 227、元素 462、`--measure` 0 文本溢出；`commit 待提交`
+  已替换为 `commit 6a3be43 · tag learn-v18`；元素清单已保存
   `.canvasagents/v18-elements.json`（28）与 `.canvasagents/v18-e2e-elements.json`
   （6 文字 + 3 图片）。
 

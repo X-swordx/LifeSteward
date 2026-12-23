@@ -30,7 +30,7 @@
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [x] v16 短期/长期记忆 + 查询改写（commit 37e1abb · tag learn-v16；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
 - [x] v17 Agentic RAG 工具循环（commit de5f070 · tag learn-v17；任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)）
-- [x] v18 图谱与检索调优（commit 待提交 · tag learn-v18；任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)）
+- [x] v18 图谱与检索调优（commit 6a3be43 · tag learn-v18；任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)）
 
 ## 阶段 E · 上线能力
 
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v18 已完成** ✅ — 任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)（commit 待提交 · tag learn-v18）
+**v18 已完成** ✅ — 任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)（commit 6a3be43 · tag learn-v18）
 
 目标：让图谱参与对话——意图路由新增 `graph_queries` 短实体名与 `allowGraph`，
 非流式在 classify 后并行检索知识库与图谱，把图谱摘要作为「非制度原文」注入
@@ -58,7 +58,7 @@ system（知识库不足但图谱命中时不再固定话术）；流式新增 `
 - [x] T5 AiStreamService 流程与事件协议（system 含图谱建议词与首轮并行调用两工具要求；human 消息仅原问题；`data-intent` 扩展 `graphQueries` / `allowGraph`；记忆搜索与 classify 并行；`data-graph` 与 `tool-output-available` 同步下发；知识库最多两次检索与 6 次调用外循环不受影响；引用过滤、短 / 长期记忆与删除清理不回归，build 通过）
 - [x] T6 单元测试 + build / lint / test（更新 `chat-query-rewrite` / `graph-build` / `ai-chat` / `ai-stream` 4 个 spec；37 个文件 / 455 条用例全绿（v17 基线 433 条，+22）；build 通过；lint 仅剩既有 5 条 `document.service.ts` `no-misused-spread` 告警）
 - [x] T7 E2E / 清理（真实基础设施 + 3100 完整 / 3101 Neo4j 降级 / 3102 无 Key + stub 4011 LLM / 4012 Mem0 / 4013 Bocha；122 项断言全通过：启动 5 / 基线 3 / 登录 1 / 无 Key 3102 5 / 文档 7 / 图谱种子 2 / ACL 3 / 非流式意图 26 / 图谱非流式 8 / 图谱 ACL 5 / 流式 34 / 流式图谱 10 / 回归 4 / 降级 5 / 清理 4，0 失败；真实 E2E stdout 渲染 3 张终端截图并 push 到画布「19 · v18 E2E 实测截图」区块（`wgt_9jz60bns` / `wgt_zyxnobha` / `wgt_3emoayas`）；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES 0、Neo4j 0、Redis 测试前缀为空且 DBSIZE 0；3100/3101/3102/4011/4012/4013 端口释放，临时目录已删）
-- [x] T8 文档 / PROGRESS / 画布（任务卡 §10 验收清单与 §11.1 实测结果、PROGRESS v18 小节、画布 v18 区块 28 元素与阶段 D 版本行 `v18 · 图谱与检索调优 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 223 / 元素 462；commit 待提交 · tag learn-v18）
+- [x] T8 文档 / PROGRESS / 画布（任务卡 §10 验收清单与 §11.1 实测结果、PROGRESS v18 小节、画布 v18 区块 28 元素与阶段 D 版本行 `v18 · 图谱与检索调优 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 223 / 元素 462；commit 6a3be43 · tag learn-v18）
 
 v18 规划要点：
 
