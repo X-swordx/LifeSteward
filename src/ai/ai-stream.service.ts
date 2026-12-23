@@ -19,13 +19,18 @@ import {
 } from './agentic-retrieve.js';
 import { WebSearchService } from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
+import {
+  formatGraphContext,
+  GraphBuildService,
+} from '../pipeline/graph-build.service.js';
+import { accessFromUser } from '../document/document-access.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChatSource } from './chat.types.js';
 import type { ChatStreamDto } from './dto/chat-stream.dto.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
 
 const EXCERPT_LEN = 200;
-const MAX_MODEL_CALLS = 6;
+const MAX_MODEL_CALLS = 8;
 const DEFAULT_TITLE = '新对话';
 const QUESTION_TITLE_LEN = 30;
 
@@ -43,7 +48,7 @@ const RETRIEVE_KNOWLEDGE_TOOL: ToolDefinition = {
   function: {
     name: 'retrieve_knowledge',
     description:
-      '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
+      '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。首次必须与 retrieve_graph 在同一次并行调用。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
     parameters: {
       type: 'object',
       properties: {
@@ -53,6 +58,25 @@ const RETRIEVE_KNOWLEDGE_TOOL: ToolDefinition = {
           minimum: 1,
           maximum: 10,
           description: '条数，默认与请求一致',
+        },
+      },
+      required: ['query'],
+    },
+  },
+};
+
+const RETRIEVE_GRAPH_TOOL: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'retrieve_graph',
+    description:
+      '检索知识图谱实体与关系（仅当前用户可见文档抽取出的图）。入参必须是短实体名，多个用空格或 / 分隔，例如「发票 / 报销」，不要整句。首次检索知识库时必须与 retrieve_knowledge 在同一次并行调用。图谱只说明实体关系，不能当制度原文。仅当还要查其他实体名时再单独再调。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '短实体名，多个用空格或 / 分隔，不要整句',
         },
       },
       required: ['query'],
@@ -126,6 +150,7 @@ interface TurnToolContext {
   res: ExpressResponse;
   persistSources: ChatSource[];
   state: TurnState;
+  plan: ChatRoutePlan;
 }
 
 interface UpstreamDelta {
@@ -143,8 +168,8 @@ interface UpstreamChunk {
 }
 
 /**
- * SSE 流式问答：意图路由 → 按意图挂载知识库 / 改写 / 联网工具 →
- * 原生 function calling 循环（最多 6 次模型调用、知识库最多两次检索）→
+ * SSE 流式问答：意图路由 → 按意图挂载知识库 / 改写 / 图谱 / 联网工具 →
+ * 原生 function calling 循环（最多 8 次模型调用、知识库最多两次检索）→
  * 流式转发。不引入 LangChain / AI SDK。
  */
 @Injectable()
@@ -164,6 +189,7 @@ export class AiStreamService {
     private readonly shortMemory: ChatShortMemoryService,
     private readonly longMemory: ChatLongMemoryService,
     private readonly queryRewrite: ChatQueryRewriteService,
+    private readonly graph: GraphBuildService,
   ) {
     this.apiKey =
       config.get<string>('OPENAI_API_KEY')?.trim() ||
@@ -220,6 +246,11 @@ export class AiStreamService {
         type: 'data-status',
         data: { stage: 'intent', text: '正在识别意图…' },
       });
+      const memHitsP = this.longMemory.search(
+        user.userId,
+        session.id,
+        question,
+      );
       const plan = await this.queryRewrite.classify(question, history);
       this.writeEvent(res, {
         type: 'data-intent',
@@ -227,28 +258,20 @@ export class AiStreamService {
           intent: plan.intent,
           label: plan.label,
           query: plan.query,
+          graphQueries: plan.graphQueries,
           allowRetrieve: plan.allowRetrieve,
+          allowGraph: plan.allowGraph,
           allowWeb: plan.allowWeb,
         },
       });
 
-      const memHits = await this.longMemory.search(
-        user.userId,
-        session.id,
-        question,
-      );
+      const memHits = await memHitsP;
       const tools = buildToolsForPlan(plan);
       const allowedNames = new Set(tools.map((tool) => tool.function.name));
       const persistSources: ChatSource[] = [];
       const state: TurnState = { retrieveCount: 0 };
 
       const memoryMsg = this.longMemory.buildSystemMessage(memHits);
-      const humanParts = [
-        plan.allowRetrieve
-          ? `建议检索词（可按问题改写后再检索）：${plan.query}`
-          : '',
-        `用户问题：${question}`,
-      ].filter(Boolean);
       const messages: ChatMessage[] = [
         { role: 'system', content: systemForPlan(plan) },
         ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
@@ -257,7 +280,7 @@ export class AiStreamService {
             message.role === 'user' ? ('user' as const) : ('assistant' as const),
           content: message.content,
         })),
-        { role: 'user', content: humanParts.join('\n\n') },
+        { role: 'user', content: question },
       ];
 
       let answerText = '';
@@ -316,6 +339,7 @@ export class AiStreamService {
               res,
               persistSources,
               state,
+              plan,
             });
           }
 
@@ -450,6 +474,7 @@ export class AiStreamService {
       if (tools.length) {
         body.tools = tools;
         body.tool_choice = 'auto';
+        body.parallel_tool_calls = true;
       }
       response = await fetch(
         `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`,
@@ -623,6 +648,9 @@ export class AiStreamService {
     if (name === 'rewrite_query') {
       return this.runRewriteTool(input, ctx);
     }
+    if (name === 'retrieve_graph') {
+      return this.runGraphSearchTool(input, ctx);
+    }
     if (name === 'web_search') {
       return this.runWebSearchTool(input);
     }
@@ -729,6 +757,28 @@ export class AiStreamService {
     };
   }
 
+  private async runGraphSearchTool(
+    input: Record<string, unknown>,
+    ctx: TurnToolContext,
+  ): Promise<unknown> {
+    const query = typeof input.query === 'string' ? input.query.trim() : '';
+    const keywords = [...ctx.plan.graphQueries, ...(query ? [query] : [])];
+    const hit = await this.graph.retrieveForChat(
+      keywords,
+      8,
+      accessFromUser(ctx.user),
+    );
+    this.writeEvent(ctx.res, { type: 'data-graph', data: hit });
+    return {
+      query: hit.query,
+      entities: hit.entities,
+      relations: hit.relations,
+      documents: hit.documents,
+      context: formatGraphContext(hit),
+      insufficient: !hit.entities.length && !hit.relations.length,
+    };
+  }
+
   private async runWebSearchTool(
     input: Record<string, unknown>,
   ): Promise<unknown> {
@@ -757,6 +807,9 @@ function buildToolsForPlan(plan: ChatRoutePlan): ToolDefinition[] {
   if (plan.allowRetrieve) {
     tools.push(RETRIEVE_KNOWLEDGE_TOOL, REWRITE_QUERY_TOOL);
   }
+  if (plan.allowGraph) {
+    tools.push(RETRIEVE_GRAPH_TOOL);
+  }
   if (plan.allowWeb) {
     tools.push(WEB_SEARCH_TOOL);
   }
@@ -768,7 +821,20 @@ function systemForPlan(plan: ChatRoutePlan): string {
     '你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。' +
     '结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。' +
     `本轮意图：${plan.label}。`;
-  if (plan.allowRetrieve) {
+  if (plan.allowRetrieve && plan.allowGraph) {
+    const graphHint = plan.graphQueries.length
+      ? plan.graphQueries.join(' / ')
+      : '从问题抽出的短实体名';
+    prompt +=
+      `知识库建议检索词「${plan.query}」，图谱建议检索词「${graphHint}」。` +
+      '第一步必须在同一次回复里并行调用 retrieve_knowledge 和 retrieve_graph，两个都要调：' +
+      '不要先查库再决定是否查图，不要只调其中一个，也不要等一个返回再调另一个。' +
+      'retrieve_graph 的 query 必须是短实体名（空格或 / 分隔），不要整句。' +
+      '循环：① 并行检索；② 若知识库 eval.ok 则用文档 context 作答并标 [n]，图谱只看实体关系、不能当制度原文；' +
+      '③ 若 insufficient，先 rewrite_query，再用新词再次 retrieve_knowledge（知识库最多两次）；图谱词变了才再调 retrieve_graph；' +
+      '④ 两次后仍不足再考虑联网。eval.ok 后不要再检索、不要改写。不要第三次 retrieve_knowledge。' +
+      '图谱为空不要编造关系。不要用记忆替代文档。';
+  } else if (plan.allowRetrieve) {
     prompt +=
       `建议检索词「${plan.query}」，可改写成更准的 query。` +
       '循环：① retrieve_knowledge；② 若 eval.ok 则用 context 作答并标 [n]；' +
@@ -777,6 +843,9 @@ function systemForPlan(plan: ChatRoutePlan): string {
       '不要第三次 retrieve_knowledge。不要用记忆替代文档。';
   } else {
     prompt += '不要调用 retrieve_knowledge 或 rewrite_query。';
+  }
+  if (!plan.allowGraph) {
+    prompt += '不要调用 retrieve_graph。';
   }
   if (plan.intent === 'chitchat') {
     prompt += '这是闲聊，直接回应，不要调用任何工具。';

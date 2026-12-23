@@ -60,7 +60,9 @@ describe('ChatQueryRewriteService', () => {
         intent: 'kb',
         label: '知识库',
         query: '那这个找谁？',
+        graphQueries: [],
         allowRetrieve: true,
+        allowGraph: true,
         allowWeb: false,
       });
       expect(fetchMock).not.toHaveBeenCalled();
@@ -89,7 +91,9 @@ describe('ChatQueryRewriteService', () => {
         intent: 'kb',
         label: '知识库',
         query: '出差五千找谁加签',
+        graphQueries: [],
         allowRetrieve: true,
+        allowGraph: true,
         allowWeb: false,
       });
 
@@ -105,7 +109,8 @@ describe('ChatQueryRewriteService', () => {
       expect(body.temperature).toBe(0);
       expect(body.response_format).toEqual({ type: 'json_object' });
       expect(body.messages[0].role).toBe('system');
-      expect(body.messages[0].content).toContain('意图路由器');
+      expect(body.messages[0].content).toContain('意图与检索改写器');
+      expect(body.messages[0].content).toContain('graph_queries');
       expect(body.messages[1].content).toBe('当前问题：那这个找谁？');
     });
 
@@ -161,11 +166,97 @@ describe('ChatQueryRewriteService', () => {
           intent,
           label,
           query: '独立查询',
+          graphQueries: [],
           allowRetrieve,
+          allowGraph: allowRetrieve,
           allowWeb,
         });
       },
     );
+
+    it('kb / kb_then_web 解析 graph_queries 并 trim / 过滤空串', async () => {
+      for (const intent of ['kb', 'kb_then_web'] as const) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue(
+            completion(
+              JSON.stringify({
+                intent,
+                standalone_query: '发票如何报销',
+                graph_queries: [' 发票 ', '', '报销', '差旅'],
+              }),
+            ),
+          ),
+        );
+        const service = new ChatQueryRewriteService(
+          createConfig({ OPENAI_API_KEY: 'key' }),
+        );
+
+        await expect(service.classify('发票如何报销', [])).resolves.toMatchObject(
+          {
+            intent,
+            query: '发票如何报销',
+            graphQueries: ['发票', '报销', '差旅'],
+            allowRetrieve: true,
+            allowGraph: true,
+          },
+        );
+      }
+    });
+
+    it('非 kb 意图即使模型返回 graph_queries 也清空', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          completion(
+            JSON.stringify({
+              intent: 'web',
+              standalone_query: '今日汇率',
+              graph_queries: ['发票', '报销'],
+            }),
+          ),
+        ),
+      );
+      const service = new ChatQueryRewriteService(
+        createConfig({ OPENAI_API_KEY: 'key' }),
+      );
+
+      await expect(service.classify('汇率多少', [])).resolves.toMatchObject({
+        intent: 'web',
+        graphQueries: [],
+        allowRetrieve: false,
+        allowGraph: false,
+        allowWeb: true,
+      });
+    });
+
+    it('graph_queries 类型非法时整体回退 kb', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          completion(
+            JSON.stringify({
+              intent: 'kb',
+              standalone_query: '发票如何报销',
+              graph_queries: '发票',
+            }),
+          ),
+        ),
+      );
+      const service = new ChatQueryRewriteService(
+        createConfig({ OPENAI_API_KEY: 'key' }),
+      );
+
+      await expect(service.classify('发票如何报销', [])).resolves.toEqual({
+        intent: 'kb',
+        label: '知识库',
+        query: '发票如何报销',
+        graphQueries: [],
+        allowRetrieve: true,
+        allowGraph: true,
+        allowWeb: false,
+      });
+    });
 
     it('standalone_query 空白回退原问题，代码围栏 JSON 可解析', async () => {
       vi.stubGlobal(
@@ -184,7 +275,9 @@ describe('ChatQueryRewriteService', () => {
         intent: 'chitchat',
         label: '闲聊',
         query: '原问题',
+        graphQueries: [],
         allowRetrieve: false,
+        allowGraph: false,
         allowWeb: false,
       });
     });
@@ -197,7 +290,9 @@ describe('ChatQueryRewriteService', () => {
         intent: 'kb',
         label: '知识库',
         query: '原问题',
+        graphQueries: [],
         allowRetrieve: true,
+        allowGraph: true,
         allowWeb: false,
       };
 

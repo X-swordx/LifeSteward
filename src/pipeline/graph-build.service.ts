@@ -24,6 +24,94 @@ import {
   type DocumentAccessScope,
 } from '../document/document-access.js';
 
+export type GraphChatHit = {
+  query: string;
+  entities: Array<{
+    name: string;
+    type: string | null;
+    description: string | null;
+  }>;
+  relations: Array<{ source: string; relation: string; target: string }>;
+  documents: Array<{ documentId: string; title: string }>;
+};
+
+/** 图谱命中转成给模型看的纯文本；没有实体也没有关系时返回空串 */
+export function formatGraphContext(hit: GraphChatHit): string {
+  if (!hit.entities.length && !hit.relations.length) return '';
+  const lines: string[] = [];
+  if (hit.relations.length) {
+    lines.push('关系：');
+    for (const rel of hit.relations) {
+      lines.push(`- ${rel.source} → ${rel.target}（${rel.relation}）`);
+    }
+  } else {
+    lines.push(`实体：${hit.entities.map((entity) => entity.name).join('、')}`);
+  }
+  if (hit.documents.length) {
+    const titles = hit.documents.map((doc) => doc.title).filter(Boolean);
+    if (titles.length) lines.push(`来源文档：${titles.join('；')}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatGraphSystemText(hit: GraphChatHit): string {
+  const body = formatGraphContext(hit);
+  if (!body) return '';
+  return (
+    `【本轮知识图谱】\n${body}\n\n` +
+    '以上只说明实体之间的关系，不能当制度原文；制度/流程以知识库检索资料为准。'
+  );
+}
+
+/** 合并两次图谱命中（按实体名 / 关系三元组 / documentId 去重） */
+export function mergeGraphHits(
+  base: GraphChatHit,
+  extra: GraphChatHit,
+): GraphChatHit {
+  const entityMap = new Map<string, GraphChatHit['entities'][number]>();
+  for (const entity of [...base.entities, ...extra.entities]) {
+    if (!entityMap.has(entity.name)) entityMap.set(entity.name, entity);
+  }
+  const relationMap = new Map<string, GraphChatHit['relations'][number]>();
+  for (const rel of [...base.relations, ...extra.relations]) {
+    const key = `${rel.source}\t${rel.relation}\t${rel.target}`;
+    if (!relationMap.has(key)) relationMap.set(key, rel);
+  }
+  const documentMap = new Map<string, GraphChatHit['documents'][number]>();
+  for (const doc of [...base.documents, ...extra.documents]) {
+    if (!documentMap.has(doc.documentId)) documentMap.set(doc.documentId, doc);
+  }
+  const queryParts = [...new Set(
+    `${base.query}/${extra.query}`
+      .split('/')
+      .map((part) => part.trim())
+      .filter(Boolean),
+  )];
+  return {
+    query: queryParts.join(' / '),
+    entities: [...entityMap.values()],
+    relations: [...relationMap.values()],
+    documents: [...documentMap.values()],
+  };
+}
+
+function splitGraphKeywords(keyword: string | string[]): string[] {
+  const seen = new Set<string>();
+  const kws: string[] = [];
+  const parts = Array.isArray(keyword) ? keyword : [keyword];
+  for (const part of parts) {
+    for (const raw of String(part).split(/[\s/]+/)) {
+      const kw = raw.trim();
+      if (!kw) continue;
+      const key = kw.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      kws.push(kw);
+    }
+  }
+  return kws;
+}
+
 /**
  * KG 知识图谱构建。
  *
@@ -485,6 +573,128 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.warn(`图谱检索失败：${this.errorMessage(error)}`);
       return [];
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * 对话用图谱检索：按短实体名匹配实体（相等 / 前后缀 / 别名），
+   * 再查实体之间的关系与来源文档；全部按 scope 做文档级 ACL。
+   * Neo4j 不可用 / 无关键词 / 查询异常都返回空结果，不阻断问答。
+   */
+  async retrieveForChat(
+    keyword: string | string[],
+    limit = 8,
+    scope?: DocumentAccessScope,
+  ): Promise<GraphChatHit> {
+    const kws = splitGraphKeywords(keyword);
+    const empty: GraphChatHit = {
+      query: kws.join(' / '),
+      entities: [],
+      relations: [],
+      documents: [],
+    };
+    if (!this.driver) {
+      this.logger.warn('跳过图谱对话检索（Neo4j 不可用）');
+      return empty;
+    }
+    if (!kws.length) return empty;
+
+    const cap = Math.min(Math.max(limit, 1), 20);
+    const vis = neo4jAccessParams(scope);
+    const session = this.driver.session();
+    try {
+      const entityResult = await session.run(
+        `
+        MATCH (e:KnowledgeEntity)
+        WHERE any(kw IN $kws WHERE
+          toLower(e.name) = toLower(kw)
+          OR toLower(replace(replace(e.name, '《', ''), '》', '')) STARTS WITH toLower(kw)
+          OR toLower(e.name) ENDS WITH toLower(kw)
+          OR any(a IN coalesce(e.aliases, []) WHERE
+            toLower(toString(a)) = toLower(kw)
+            OR toLower(toString(a)) STARTS WITH toLower(kw)
+            OR toLower(toString(a)) ENDS WITH toLower(kw)
+          )
+        )
+        AND (
+          $unrestricted OR EXISTS {
+            MATCH (d:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(e)
+            WHERE ${neo4jDocumentAccessWhere('d')}
+          }
+        )
+        RETURN e.name AS name, e.type AS type, e.description AS description
+        ORDER BY
+          CASE
+            WHEN any(kw IN $kws WHERE toLower(e.name) = toLower(kw)) THEN 0
+            WHEN any(kw IN $kws WHERE toLower(e.name) STARTS WITH toLower(kw)
+              OR toLower(e.name) ENDS WITH toLower(kw)) THEN 1
+            ELSE 2
+          END,
+          size(e.name)
+        LIMIT $limit
+        `,
+        { kws, limit: neo4j.int(cap), ...vis },
+      );
+      const entities = entityResult.records.map((record) => ({
+        name: record.get('name') as string,
+        type: (record.get('type') as string | null) ?? null,
+        description:
+          (record.get('description') as string | null) ?? null,
+      }));
+      if (!entities.length) {
+        this.logger.log(`图谱对话检索无实体：kws=${kws.join('/')}`);
+        return empty;
+      }
+
+      const names = entities.map((entity) => entity.name);
+      const relationResult = await session.run(
+        `
+        MATCH (a:KnowledgeEntity)-[r:RELATED_TO]->(b:KnowledgeEntity)
+        WHERE a.name IN $names AND b.name IN $names
+        RETURN a.name AS source,
+               CASE WHEN r.relation IS NULL OR r.relation = 'RELATED_TO'
+                    THEN '关联' ELSE r.relation END AS relation,
+               b.name AS target
+        `,
+        { names },
+      );
+      const relationSeen = new Set<string>();
+      const relations: GraphChatHit['relations'] = [];
+      for (const record of relationResult.records) {
+        const source = record.get('source') as string;
+        const relation =
+          (record.get('relation') as string | null) || '关联';
+        const target = record.get('target') as string;
+        const key = `${source}\t${relation}\t${target}`;
+        if (relationSeen.has(key)) continue;
+        relationSeen.add(key);
+        relations.push({ source, relation, target });
+      }
+
+      const documentResult = await session.run(
+        `
+        MATCH (d:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(e:KnowledgeEntity)
+        WHERE e.name IN $names
+          AND ($unrestricted OR ${neo4jDocumentAccessWhere('d')})
+        RETURN DISTINCT d.id AS documentId, d.title AS title
+        LIMIT 8
+        `,
+        { names, ...vis },
+      );
+      const documents = documentResult.records.map((record) => ({
+        documentId: record.get('documentId') as string,
+        title: (record.get('title') as string | null) ?? '',
+      }));
+
+      this.logger.log(
+        `图谱对话检索：kws=${kws.join('/')} entities=${entities.length} rels=${relations.length}`,
+      );
+      return { query: kws.join(' / '), entities, relations, documents };
+    } catch (error) {
+      this.logger.warn(`图谱对话检索失败：${this.errorMessage(error)}`);
+      return empty;
     } finally {
       await session.close();
     }

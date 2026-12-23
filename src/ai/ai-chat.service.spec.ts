@@ -16,7 +16,12 @@ import type {
 import type { WorkingMessage } from './chat-memory.util.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import type { WebSearchService } from './web-search.service.js';
+import { accessFromUser } from '../document/document-access.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
+import type {
+  GraphBuildService,
+  GraphChatHit,
+} from '../pipeline/graph-build.service.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
 
 function createConfig(values: Record<string, string> = {}): ConfigService {
@@ -42,9 +47,15 @@ function kbPlan(question: string): ChatRoutePlan {
     intent: 'kb',
     label: '知识库',
     query: question,
+    graphQueries: [],
     allowRetrieve: true,
+    allowGraph: true,
     allowWeb: false,
   };
+}
+
+function emptyGraphHit(query = ''): GraphChatHit {
+  return { query, entities: [], relations: [], documents: [] };
 }
 
 function createService(
@@ -86,6 +97,9 @@ function createService(
   const webSearch = {
     search: vi.fn().mockResolvedValue({ query: 'q', items: [] }),
   };
+  const graph = {
+    retrieveForChat: vi.fn().mockResolvedValue(emptyGraphHit()),
+  };
   const service = new AiChatService(
     createConfig(configValues),
     retrieval as unknown as HybridRetrievalService,
@@ -94,6 +108,7 @@ function createService(
     longMemory as unknown as ChatLongMemoryService,
     queryRewrite as unknown as ChatQueryRewriteService,
     webSearch as unknown as WebSearchService,
+    graph as unknown as GraphBuildService,
   );
   return {
     service,
@@ -103,6 +118,7 @@ function createService(
     longMemory,
     queryRewrite,
     webSearch,
+    graph,
   };
 }
 
@@ -457,7 +473,9 @@ describe('AiChatService', () => {
       intent: 'kb',
       label: '知识库',
       query: '出差五千找谁加签',
+      graphQueries: [],
       allowRetrieve: true,
+      allowGraph: true,
       allowWeb: false,
     });
     const currentUser = user();
@@ -584,7 +602,9 @@ describe('AiChatService', () => {
       intent: 'chitchat',
       label: '闲聊',
       query: '好的谢谢',
+      graphQueries: [],
       allowRetrieve: false,
+      allowGraph: false,
       allowWeb: false,
     });
 
@@ -625,7 +645,9 @@ describe('AiChatService', () => {
       intent: 'profile',
       label: '个人偏好',
       query: '以后回答短一点',
+      graphQueries: [],
       allowRetrieve: false,
+      allowGraph: false,
       allowWeb: false,
     });
 
@@ -648,7 +670,9 @@ describe('AiChatService', () => {
       intent: 'web',
       label: '联网搜索',
       query: '今日人民币兑美元汇率',
+      graphQueries: [],
       allowRetrieve: false,
+      allowGraph: false,
       allowWeb: true,
     });
     webSearch.search.mockResolvedValue({
@@ -798,7 +822,9 @@ describe('AiChatService', () => {
       intent: 'kb_then_web',
       label: '知识库，不足则联网',
       query: '今日汇率制度',
+      graphQueries: [],
       allowRetrieve: true,
+      allowGraph: true,
       allowWeb: true,
     });
     webSearch.search.mockResolvedValue({
@@ -835,7 +861,9 @@ describe('AiChatService', () => {
       intent: 'kb_then_web',
       label: '知识库，不足则联网',
       query: '年假',
+      graphQueries: [],
       allowRetrieve: true,
+      allowGraph: true,
       allowWeb: true,
     });
 
@@ -854,7 +882,9 @@ describe('AiChatService', () => {
       intent: 'web',
       label: '联网搜索',
       query: '今日天气',
+      graphQueries: [],
       allowRetrieve: false,
+      allowGraph: false,
       allowWeb: true,
     });
     webSearch.search.mockResolvedValue({
@@ -880,7 +910,9 @@ describe('AiChatService', () => {
       intent: 'web',
       label: '联网搜索',
       query: '今日汇率',
+      graphQueries: [],
       allowRetrieve: false,
+      allowGraph: false,
       allowWeb: true,
     });
 
@@ -915,7 +947,9 @@ describe('AiChatService', () => {
       intent: 'kb',
       label: '知识库',
       query: '年假几天',
+      graphQueries: [],
       allowRetrieve: true,
+      allowGraph: true,
       allowWeb: false,
     });
 
@@ -952,5 +986,251 @@ describe('AiChatService', () => {
     expect(shortMemory.appendTurn).not.toHaveBeenCalled();
     expect(queryRewrite.classify).toHaveBeenCalledWith('问题', []);
     expect(longMemory.rememberTurn).not.toHaveBeenCalled();
+  });
+
+  it('kb 图谱：与知识库并行检索，图谱进入独立 system 且不参与 sources', async () => {
+    const history: WorkingMessage[] = [
+      { role: 'user', content: '之前的问题' },
+    ];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(llmResponse('发票是报销凭证 [1]。'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, sessions, shortMemory, longMemory, queryRewrite, graph } =
+      createService({ OPENAI_API_KEY: 'key' });
+    sessions.appendTurn.mockResolvedValue({ id: 'session-old' });
+    shortMemory.tryLoad.mockResolvedValue(history);
+    longMemory.search.mockResolvedValue({
+      user: ['用户是研发'],
+      session: [],
+    });
+    longMemory.buildSystemMessage.mockReturnValue(
+      '【用户长期记忆】\n- 用户是研发',
+    );
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票', '报销'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+    graph.retrieveForChat.mockResolvedValue({
+      query: '发票 / 报销',
+      entities: [
+        { name: '发票', type: 'DOCUMENT', description: '报销凭证' },
+        { name: '报销', type: null, description: null },
+      ],
+      relations: [{ source: '差旅', relation: '关联', target: '报销' }],
+      documents: [{ documentId: 'doc-graph', title: '差旅报销制度' }],
+    });
+    const currentUser = user();
+
+    const result = await service.chat(
+      '发票如何报销',
+      5,
+      currentUser,
+      'session-old',
+    );
+
+    expect(graph.retrieveForChat).toHaveBeenCalledWith(
+      ['发票', '报销'],
+      8,
+      accessFromUser(currentUser),
+    );
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.map((m) => m.role)).toEqual([
+      'system',
+      'system',
+      'system',
+      'user',
+      'user',
+    ]);
+    expect(body.messages[1].content).toContain('【用户长期记忆】');
+    expect(body.messages[2].content).toContain('【本轮知识图谱】');
+    expect(body.messages[2].content).toContain('关系：\n- 差旅 → 报销（关联）');
+    expect(body.messages[2].content).toContain('来源文档：差旅报销制度');
+    expect(body.messages[3].content).toBe('之前的问题');
+    expect(body.messages[4].content).toContain('[1] 文档-a');
+    expect(body.messages[4].content).not.toContain('差旅报销制度');
+    expect(result.answer).toBe('发票是报销凭证 [1]。');
+    expect(result.sources.map((source) => source.documentId)).toEqual([
+      'doc-a',
+    ]);
+  });
+
+  it('kb 图谱：知识库内容不足但图谱有实体时不用固定话术，图谱 system 交给模型', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(llmResponse('图谱显示发票与报销相关。'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, queryRewrite, graph } = createService(
+      { OPENAI_API_KEY: 'key' },
+      [],
+    );
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+    graph.retrieveForChat.mockResolvedValue({
+      query: '发票',
+      entities: [
+        { name: '发票', type: 'DOCUMENT', description: '报销凭证' },
+      ],
+      relations: [],
+      documents: [],
+    });
+
+    const result = await service.chat('发票如何报销', 5, user());
+
+    expect(result.answer).toBe('图谱显示发票与报销相关。');
+    expect(result.answer).not.toBe('知识库里没有相关内容。');
+    expect(result.sources).toEqual([]);
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages.map((m) => m.role)).toEqual(['system', 'system', 'user']);
+    expect(body.messages[1].content).toContain('实体：发票');
+  });
+
+  it('kb 图谱：图谱无实体无关系时仍返回固定话术', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { service, queryRewrite, graph, sessions } = createService(
+      {},
+      [],
+    );
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+    graph.retrieveForChat.mockResolvedValue({
+      query: '发票',
+      entities: [],
+      relations: [],
+      documents: [],
+    });
+
+    const result = await service.chat('发票如何报销', 5, user(), 'session-old');
+
+    expect(graph.retrieveForChat).toHaveBeenCalledTimes(1);
+    expect(result.answer).toBe('知识库里没有相关内容。');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessions.appendTurn).toHaveBeenCalled();
+  });
+
+  it('kb 图谱：无 user 时即使 plan 带图谱词也不查图谱', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('答案 [1]')));
+    const { service, queryRewrite, graph } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+
+    await service.chat('发票如何报销');
+
+    expect(graph.retrieveForChat).not.toHaveBeenCalled();
+  });
+
+  it('kb 图谱：有实体但无 Key 时抛 503 而不是固定话术', async () => {
+    const { service, queryRewrite, graph, sessions } = createService({}, []);
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+    graph.retrieveForChat.mockResolvedValue({
+      query: '发票',
+      entities: [
+        { name: '发票', type: 'DOCUMENT', description: '报销凭证' },
+      ],
+      relations: [],
+      documents: [],
+    });
+
+    await expect(service.chat('发票如何报销', 5, user())).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+  });
+
+  it('kb 图谱：知识库检索与图谱检索并行发起', async () => {
+    let resolveRetrieve!: (rows: ChunkHit[]) => void;
+    let resolveGraph!: (hit: GraphChatHit) => void;
+    const retrievePromise = new Promise<ChunkHit[]>((resolve) => {
+      resolveRetrieve = resolve;
+    });
+    const graphPromise = new Promise<GraphChatHit>((resolve) => {
+      resolveGraph = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('答案 [1]')));
+    const { service, retrieval, queryRewrite, graph } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'kb',
+      label: '知识库',
+      query: '发票如何报销',
+      graphQueries: ['发票', '报销'],
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+    });
+    retrieval.retrieve.mockReturnValue(retrievePromise);
+    graph.retrieveForChat.mockReturnValue(graphPromise);
+
+    const pending = service.chat('发票如何报销', 5, user());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(retrieval.retrieve).toHaveBeenCalledTimes(1);
+    expect(graph.retrieveForChat).toHaveBeenCalledTimes(1);
+
+    resolveRetrieve([hit('a')]);
+    resolveGraph(emptyGraphHit('发票 / 报销'));
+    await expect(pending).resolves.toMatchObject({ answer: '答案 [1]' });
+  });
+
+  it('非 kb 意图 allowGraph=false 时不查图谱', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('不客气')));
+    const { service, queryRewrite, graph } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'chitchat',
+      label: '闲聊',
+      query: '谢谢',
+      graphQueries: ['发票'],
+      allowRetrieve: false,
+      allowGraph: false,
+      allowWeb: false,
+    });
+
+    await service.chat('谢谢', 5, user());
+
+    expect(graph.retrieveForChat).not.toHaveBeenCalled();
   });
 });

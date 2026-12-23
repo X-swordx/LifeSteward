@@ -18,6 +18,11 @@ import {
   type WebSearchResult,
 } from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
+import {
+  formatGraphSystemText,
+  GraphBuildService,
+} from '../pipeline/graph-build.service.js';
+import { accessFromUser } from '../document/document-access.js';
 import type { ChatSource } from './chat.types.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
@@ -56,6 +61,7 @@ export class AiChatService {
     private readonly longMemory: ChatLongMemoryService,
     private readonly queryRewrite: ChatQueryRewriteService,
     private readonly webSearch: WebSearchService,
+    private readonly graph: GraphBuildService,
   ) {
     this.apiKey =
       config.get<string>('OPENAI_API_KEY')?.trim() ||
@@ -105,19 +111,30 @@ export class AiChatService {
     let hits: ChunkHit[] = [];
     let kbInsufficient = false;
     let searchQuery = plan.query || trimmed;
-    if (plan.allowRetrieve) {
-      const retrieved = await retrieveUntilRelevant({
-        question: trimmed,
-        query: plan.query,
-        topK,
-        user,
-        retrieval: this.retrieval,
-        rewrite: this.queryRewrite,
-      });
+    const access = user ? accessFromUser(user) : undefined;
+    const kbP = plan.allowRetrieve
+      ? retrieveUntilRelevant({
+          question: trimmed,
+          query: plan.query,
+          topK,
+          user,
+          retrieval: this.retrieval,
+          rewrite: this.queryRewrite,
+        })
+      : Promise.resolve(undefined);
+    const graphP =
+      plan.allowGraph && user && access && plan.graphQueries.length
+        ? this.graph.retrieveForChat(plan.graphQueries, 8, access)
+        : Promise.resolve(undefined);
+    const [retrieved, graphHit] = await Promise.all([kbP, graphP]);
+    if (retrieved) {
       hits = retrieved.hits;
       kbInsufficient = !retrieved.eval.ok;
       searchQuery = retrieved.usedQuery || searchQuery;
     }
+    const hasGraph = Boolean(
+      graphHit?.entities.length || graphHit?.relations.length,
+    );
 
     const web =
       plan.allowWeb && (!plan.allowRetrieve || kbInsufficient)
@@ -125,7 +142,7 @@ export class AiChatService {
         : undefined;
     const memHits = await memHitsP;
 
-    if (plan.intent === 'kb' && kbInsufficient) {
+    if (plan.intent === 'kb' && kbInsufficient && !hasGraph) {
       const answer = '知识库里没有相关内容。';
       const sources: ChatSource[] = [];
       const session = user
@@ -166,6 +183,7 @@ export class AiChatService {
     }
 
     const memoryMsg = this.longMemory.buildSystemMessage(memHits);
+    const graphMsg = graphHit ? formatGraphSystemText(graphHit) : '';
     const parts: string[] = [];
     if (hits.length) parts.push(`知识库资料：\n${this.buildContext(hits)}`);
     if (web) parts.push(`联网结果：\n${this.buildWebContext(web)}`);
@@ -178,6 +196,7 @@ export class AiChatService {
         content: this.buildSystemPrompt(plan.intent, hits.length > 0, web),
       },
       ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
+      ...(graphMsg ? [{ role: 'system' as const, content: graphMsg }] : []),
       ...history.map((message) => ({
         role: message.role === 'user' ? ('user' as const) : ('assistant' as const),
         content: message.content,

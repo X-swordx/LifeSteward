@@ -19,7 +19,13 @@ export type ChatRoutePlan = {
   intent: ChatIntent;
   label: string;
   query: string;
+  /** 图谱用的短实体名，如 发票 / 报销 / 差旅；整句不能拿去对图 */
+  graphQueries: string[];
+  /** kb / kb_then_web 才查知识库 */
   allowRetrieve: boolean;
+  /** 与 allowRetrieve 相同：要查知识库的轮次才查图谱 */
+  allowGraph: boolean;
+  /** web / kb_then_web 才查联网 */
   allowWeb: boolean;
 };
 
@@ -45,6 +51,7 @@ const INTENT_LABEL: Record<ChatIntent, string> = {
 const routeSchema = z.object({
   intent: z.enum(CHAT_INTENTS),
   standalone_query: z.string(),
+  graph_queries: z.array(z.string()).optional(),
 });
 
 const gradeSchema = z.object({
@@ -57,7 +64,7 @@ const retryRewriteSchema = z.object({
 });
 
 const ROUTE_PROMPT =
-  '你是企业知识库助手的意图路由器。根据对话历史和当前问题，判断本轮意图并改写检索词。\n' +
+  '你是企业知识库助手的意图与检索改写器。根据对话历史和当前问题，判断本轮意图，给出文档检索句，以及图谱要用的短实体名。\n' +
   '\n' +
   '## 意图\n' +
   '- chitchat：问好、致谢、道别、与知识库无关的闲聊\n' +
@@ -76,7 +83,15 @@ const ROUTE_PROMPT =
   '- 只保留检索需要的实体、事项、动作，不要编造上文没有出现的专有名词、条款号、系统名\n' +
   '- 不要复述助手给出的制度条文、时限、流程细节\n' +
   '- chitchat / profile / web 类问题：standalone_query 直接用当前问题，不要改写\n' +
-  '- 只输出 JSON：{"intent":"kb","standalone_query":"..."}，不要输出解释或其他文字';
+  '\n' +
+  '## graph_queries\n' +
+  '- 只在 kb / kb_then_web 填写，其他意图必须空数组\n' +
+  '- 每个词 2～4 个字的实体短名（人 / 岗 / 制度对象），不要整句、不要问号\n' +
+  '- 必须拆开：发票如何报销 → 发票、报销；发票报销流程和要求 → 发票、报销\n' +
+  '- 可补 1 个同域短名（报销可带差旅）\n' +
+  '- 禁止：流程、要求、办法、如何、怎么、什么、是什么\n' +
+  '\n' +
+  '- 只输出 JSON：{"intent":"kb","standalone_query":"...","graph_queries":["...","..."]}，不要输出解释或其他文字';
 
 const GRADE_PROMPT =
   '你是企业知识库的检索评估员。判断下面命中的资料是否能支持回答用户问题。\n' +
@@ -150,8 +165,10 @@ export class ChatQueryRewriteService {
         userContent,
       );
       const query = parsed.standalone_query.trim() || question;
-      const plan = this.toPlan(parsed.intent, query);
-      this.logger.log(`意图：${plan.intent} query=${plan.query.slice(0, 80)}`);
+      const plan = this.toPlan(parsed.intent, query, parsed.graph_queries);
+      this.logger.log(
+        `意图：${plan.intent} query=${plan.query.slice(0, 80)} graph=${plan.graphQueries.join('/') || '-'}`,
+      );
       return plan;
     } catch (error) {
       this.logger.warn(
@@ -273,13 +290,21 @@ export class ChatQueryRewriteService {
     return schema.parse(parseJsonObject(extractCompletionContent(data)));
   }
 
-  private toPlan(intent: ChatIntent, query: string): ChatRoutePlan {
+  private toPlan(
+    intent: ChatIntent,
+    query: string,
+    graphQueries?: string[],
+  ): ChatRoutePlan {
     const kb = intent === 'kb' || intent === 'kb_then_web';
     return {
       intent,
       label: INTENT_LABEL[intent],
       query,
+      graphQueries: kb
+        ? (graphQueries ?? []).map((q) => q.trim()).filter(Boolean)
+        : [],
       allowRetrieve: kb,
+      allowGraph: kb,
       allowWeb: intent === 'web' || intent === 'kb_then_web',
     };
   }

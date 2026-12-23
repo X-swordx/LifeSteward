@@ -30,7 +30,7 @@
 - [x] v15 全链路 ACL（commit 5279efe · tag learn-v15；任务卡：[docs/v15-full-chain-acl.md](docs/v15-full-chain-acl.md)）
 - [x] v16 短期/长期记忆 + 查询改写（commit 37e1abb · tag learn-v16；任务卡：[docs/v16-memory-query-rewrite.md](docs/v16-memory-query-rewrite.md)）
 - [x] v17 Agentic RAG 工具循环（commit de5f070 · tag learn-v17；任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)）
-- [ ] v18 图谱与检索调优
+- [x] v18 图谱与检索调优（commit 待提交 · tag learn-v18；任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)）
 
 ## 阶段 E · 上线能力
 
@@ -41,6 +41,32 @@
 ---
 
 ## 当前任务
+
+**v18 已完成** ✅ — 任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)（commit 待提交 · tag learn-v18）
+
+目标：让图谱参与对话——意图路由新增 `graph_queries` 短实体名与 `allowGraph`，
+非流式在 classify 后并行检索知识库与图谱，把图谱摘要作为「非制度原文」注入
+system（知识库不足但图谱命中时不再固定话术）；流式新增 `retrieve_graph` 工具
+并下发 `data-graph`；图谱实体 / 关系 / 来源文档全程遵守 ACL；
+`MAX_MODEL_CALLS=8`，有工具时开启 `parallel_tool_calls`；Neo4j 不可用 /
+查询失败 / 无命中均安全降级，不引入新依赖、不改数据库。
+
+- [x] T1 ChatQueryRewriteService（`ChatRoutePlan` 新增 `graphQueries` / `allowGraph`，路由 schema 与 prompt 增加 `graph_queries`；kb / kb_then_web 保留并清洗短实体名，非 kb 清空；缺失 / 非法字段安全回退，回退 kb 时 `graphQueries=[]`、`allowGraph=true`，build 通过）
+- [x] T2 GraphBuildService（新增 `retrieveForChat`：短实体名拆词 + 实体相等 / 前缀 / 后缀 / 别名 / 书名号匹配；关系查询仅保留两端可见路径，来源文档按 `neo4jDocumentAccessWhere` 做 ACL 过滤；新增 `formatGraphContext` / `formatGraphSystemText` / `mergeGraphHits`；无 driver / 空词 / 无实体 / 异常返回空结构，limit 安全 clamp，build 通过）
+- [x] T3 AiChatService 非流式图谱接入（classify 后 `Promise.all` 并行检索知识库与图谱；图谱 system 位于主 system + 记忆块之后、历史之前；图谱作非制度原文，`sources` 仍只来自知识库；固定话术仅在 `intent=kb` 且知识库不足且图谱无命中时触发；无 user / 非 kb 不查图谱；无 Key 且图谱有结果仍 503，build 通过）
+- [x] T4 AiStreamService 图谱工具（新增 `retrieve_graph` 工具与 `data-graph` 事件；仅 `allowGraph` 挂载，web / chitchat / profile 不挂；工具输出 `query / entities / relations / documents / context / insufficient`；`MAX_MODEL_CALLS=8`；有工具时请求体带 `parallel_tool_calls: true`，无工具时 `tools` / `tool_choice` / `parallel_tool_calls` 均不出现；web 意图硬调返回「未知工具：retrieve_graph」；上游失败仍不落库，build 通过）
+- [x] T5 AiStreamService 流程与事件协议（system 含图谱建议词与首轮并行调用两工具要求；human 消息仅原问题；`data-intent` 扩展 `graphQueries` / `allowGraph`；记忆搜索与 classify 并行；`data-graph` 与 `tool-output-available` 同步下发；知识库最多两次检索与 6 次调用外循环不受影响；引用过滤、短 / 长期记忆与删除清理不回归，build 通过）
+- [x] T6 单元测试 + build / lint / test（更新 `chat-query-rewrite` / `graph-build` / `ai-chat` / `ai-stream` 4 个 spec；37 个文件 / 455 条用例全绿（v17 基线 433 条，+22）；build 通过；lint 仅剩既有 5 条 `document.service.ts` `no-misused-spread` 告警）
+- [x] T7 E2E / 清理（真实基础设施 + 3100 完整 / 3101 Neo4j 降级 / 3102 无 Key + stub 4011 LLM / 4012 Mem0 / 4013 Bocha；122 项断言全通过：启动 5 / 基线 3 / 登录 1 / 无 Key 3102 5 / 文档 7 / 图谱种子 2 / ACL 3 / 非流式意图 26 / 图谱非流式 8 / 图谱 ACL 5 / 流式 34 / 流式图谱 10 / 回归 4 / 降级 5 / 清理 4，0 失败；真实 E2E stdout 渲染 3 张终端截图并 push 到画布「19 · v18 E2E 实测截图」区块（`wgt_9jz60bns` / `wgt_zyxnobha` / `wgt_3emoayas`）；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES 0、Neo4j 0、Redis 测试前缀为空且 DBSIZE 0；3100/3101/3102/4011/4012/4013 端口释放，临时目录已删）
+- [x] T8 文档 / PROGRESS / 画布（任务卡 §10 验收清单与 §11.1 实测结果、PROGRESS v18 小节、画布 v18 区块 28 元素与阶段 D 版本行 `v18 · 图谱与检索调优 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 223 / 元素 462；commit 待提交 · tag learn-v18）
+
+v18 规划要点：
+
+- **图谱是补充不是来源**：路由产出 `graph_queries` 短实体名，非流式 KB 与图谱并行检索；图谱摘要以「非制度原文」注入 system，位于主 system + 记忆块之后、历史之前；`sources` 仍只来自知识库，图谱关系只作背景，制度原文以知识库为准；
+- **固定话术让位图谱**：仅当 `intent=kb` 且知识库不足且图谱也无命中时才返回无命中话术；知识库不足但图谱命中时由模型结合图谱作答；`kb_then_web` 图谱存在但库不足仍按 v17 联网；
+- **流式工具与调优**：仅 `allowGraph` 挂载 `retrieve_graph`，工具输出 `query / entities / relations / documents / context / insufficient`，`data-graph` 与 `tool-output-available` 同步下发；`MAX_MODEL_CALLS=8`（v17 为 6），有工具时请求体带 `parallel_tool_calls: true`，无工具时不带 `tools` / `tool_choice` / `parallel_tool_calls`；system 要求首轮并行调用 `retrieve_knowledge` + `retrieve_graph`，但不强制拦截；
+- **ACL 与降级是底线**：图谱实体 / 关系 / 来源文档按 `neo4jDocumentAccessWhere` 与可见路径过滤，普通用户 / 团队隔离不可越权；Neo4j 未启用 / 查询失败 / 无匹配返回空结构，仅记录日志不中断回答；
+- 已知限制：图谱检索依赖 classify 拆词质量，实体匹配只做相等 / 前后缀 / 别名 / 书名号，不做模糊 / 同义词；流式首轮并行调用靠系统提示 + `parallel_tool_calls` 引导；非流式图谱固定 `limit=8` 且不参与 `sources` 引用编号；`mergeGraphHits` 目前仅工具函数 + 单测；图谱结果只按文档级 ACL 过滤，不改变实体自身全局可见性（详见任务卡 §12）。
 
 **v17 已完成** ✅ — 任务卡：[docs/v17-agentic-rag.md](docs/v17-agentic-rag.md)（commit de5f070 · tag learn-v17）
 
