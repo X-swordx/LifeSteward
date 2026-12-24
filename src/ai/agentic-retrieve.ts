@@ -5,6 +5,7 @@ import type {
   ChatQueryRewriteService,
   HitGrade,
 } from './chat-query-rewrite.service.js';
+import { withObservation } from '../observability/langfuse.js';
 
 export type RetrieveEvalReason =
   | 'ok'
@@ -30,6 +31,14 @@ export type GradedRetrieve = {
   grade: HitGrade;
   eval: RetrieveEval;
   usedQuery: string;
+};
+
+export type RetrieveLoopResult = {
+  hits: ChunkHit[];
+  rawHits: ChunkHit[];
+  eval: RetrieveEval;
+  usedQuery: string;
+  retrieveCount: number;
 };
 
 type RetrievalLike = Pick<HybridRetrievalService, 'retrieve'>;
@@ -58,37 +67,50 @@ export async function retrieveAndGrade(opts: {
   const retried = Boolean(opts.retried);
   const displayQuery = retried ? opts.previousQuery || usedQuery : usedQuery;
   const retryQuery = retried ? usedQuery : undefined;
-  try {
-    const rawHits = await opts.retrieval.retrieve(
-      usedQuery,
-      opts.topK,
-      opts.user,
-    );
-    const grade = await opts.rewrite.gradeHits(opts.question, rawHits);
-    return {
-      rawHits,
-      hits: grade.ok ? rawHits : [],
-      grade,
-      eval: toEval(grade, displayQuery, retried, retryQuery),
-      usedQuery,
-    };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      rawHits: [],
-      hits: [],
-      grade: { ...EMPTY_GRADE, text: `检索失败：${detail}` },
-      eval: {
-        ok: false,
-        reason: 'error',
-        text: retried ? '改写后再次检索失败' : '检索失败',
-        retried,
-        query: displayQuery,
-        ...(retryQuery ? { retryQuery } : {}),
-      },
-      usedQuery,
-    };
-  }
+  return withObservation('retrieve-and-grade', async (update) => {
+    try {
+      const rawHits = await opts.retrieval.retrieve(
+        usedQuery,
+        opts.topK,
+        opts.user,
+      );
+      const grade = await opts.rewrite.gradeHits(opts.question, rawHits);
+      const result = {
+        rawHits,
+        hits: grade.ok ? rawHits : [],
+        grade,
+        eval: toEval(grade, displayQuery, retried, retryQuery),
+        usedQuery,
+      };
+      update({
+        input: { query: usedQuery, retried },
+        output: {
+          n: rawHits.length,
+          titles: rawHits.map((h) => h.documentTitle),
+          eval: result.eval,
+        },
+      });
+      return result;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const failed = {
+        rawHits: [],
+        hits: [],
+        grade: { ...EMPTY_GRADE, text: `检索失败：${detail}` },
+        eval: {
+          ok: false,
+          reason: 'error' as const,
+          text: retried ? '改写后再次检索失败' : '检索失败',
+          retried,
+          query: displayQuery,
+          ...(retryQuery ? { retryQuery } : {}),
+        },
+        usedQuery,
+      };
+      update({ input: { query: usedQuery }, output: { error: detail } });
+      return failed;
+    }
+  });
 }
 
 export async function retrieveUntilRelevant(opts: {
@@ -100,11 +122,7 @@ export async function retrieveUntilRelevant(opts: {
   rewrite: RewriteLike;
   onEval?: (evalResult: RetrieveEval) => void;
   onRewrite?: (query: string) => void;
-}): Promise<{
-  hits: ChunkHit[];
-  eval: RetrieveEval;
-  usedQuery: string;
-}> {
+}): Promise<RetrieveLoopResult> {
   const first = await retrieveAndGrade({
     question: opts.question,
     query: opts.query,
@@ -117,8 +135,10 @@ export async function retrieveUntilRelevant(opts: {
   if (first.eval.ok || first.eval.reason === 'error') {
     return {
       hits: first.hits,
+      rawHits: first.rawHits,
       eval: first.eval,
       usedQuery: first.usedQuery,
+      retrieveCount: 1,
     };
   }
 
@@ -129,7 +149,13 @@ export async function retrieveUntilRelevant(opts: {
     first.rawHits,
   );
   if (!retryQuery) {
-    return { hits: [], eval: first.eval, usedQuery: first.usedQuery };
+    return {
+      hits: [],
+      rawHits: first.rawHits,
+      eval: first.eval,
+      usedQuery: first.usedQuery,
+      retrieveCount: 1,
+    };
   }
   opts.onRewrite?.(retryQuery);
   const second = await retrieveAndGrade({
@@ -145,8 +171,10 @@ export async function retrieveUntilRelevant(opts: {
   opts.onEval?.(second.eval);
   return {
     hits: second.hits,
+    rawHits: second.rawHits,
     eval: second.eval,
     usedQuery: second.usedQuery,
+    retrieveCount: 2,
   };
 }
 

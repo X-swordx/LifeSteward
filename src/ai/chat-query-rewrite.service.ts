@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { compactRewriteContext, type WorkingMessage } from './chat-memory.util.js';
 import { extractCompletionContent, parseJsonObject } from './chat-json.util.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+import { withObservation } from '../observability/langfuse.js';
 
 export const CHAT_INTENTS = [
   'chitchat',
@@ -151,31 +152,38 @@ export class ChatQueryRewriteService {
     question: string,
     history: WorkingMessage[],
   ): Promise<ChatRoutePlan> {
-    const fallback = this.toPlan('kb', question);
-    if (!this.apiKey) return fallback;
+    return withObservation('intent-classify', async (update) => {
+      const fallback = this.toPlan('kb', question);
+      if (!this.apiKey) {
+        update({ input: question, output: fallback });
+        return fallback;
+      }
 
-    const context = compactRewriteContext(history);
-    const userContent = context
-      ? `对话：\n${context}\n\n当前问题：${question}`
-      : `当前问题：${question}`;
-    try {
-      const parsed = await this.callJson(
-        routeSchema,
-        ROUTE_PROMPT,
-        userContent,
-      );
-      const query = parsed.standalone_query.trim() || question;
-      const plan = this.toPlan(parsed.intent, query, parsed.graph_queries);
-      this.logger.log(
-        `意图：${plan.intent} query=${plan.query.slice(0, 80)} graph=${plan.graphQueries.join('/') || '-'}`,
-      );
-      return plan;
-    } catch (error) {
-      this.logger.warn(
-        `意图识别失败，按知识库处理：${error instanceof Error ? error.message : String(error)}`,
-      );
-      return fallback;
-    }
+      const context = compactRewriteContext(history);
+      const userContent = context
+        ? `对话：\n${context}\n\n当前问题：${question}`
+        : `当前问题：${question}`;
+      try {
+        const parsed = await this.callJson(
+          routeSchema,
+          ROUTE_PROMPT,
+          userContent,
+        );
+        const query = parsed.standalone_query.trim() || question;
+        const plan = this.toPlan(parsed.intent, query, parsed.graph_queries);
+        this.logger.log(
+          `意图：${plan.intent} query=${plan.query.slice(0, 80)} graph=${plan.graphQueries.join('/') || '-'}`,
+        );
+        update({ input: question, output: plan });
+        return plan;
+      } catch (error) {
+        this.logger.warn(
+          `意图识别失败，按知识库处理：${error instanceof Error ? error.message : String(error)}`,
+        );
+        update({ input: question, output: fallback, metadata: { error: true } });
+        return fallback;
+      }
+    });
   }
 
   async rewrite(
@@ -187,39 +195,57 @@ export class ChatQueryRewriteService {
   }
 
   async gradeHits(question: string, hits: ChunkHit[]): Promise<HitGrade> {
-    if (!hits.length) {
-      return { ok: false, reason: 'empty', text: '未检索到资料' };
-    }
-    if (!this.apiKey) {
-      return {
-        ok: true,
-        reason: 'relevant',
-        text: '有召回（未配置评估模型）',
-      };
-    }
-    try {
-      const parsed = await this.callJson(
-        gradeSchema,
-        GRADE_PROMPT,
-        `用户问题：${question}\n\n命中资料：\n${this.summarizeHits(hits)}`,
-      );
-      const ok = parsed.relevant;
-      const text =
-        parsed.reason.trim() || (ok ? '资料切题' : '资料不切题');
-      this.logger.log(
-        `检索评估：${ok ? '切题' : '不切题'} ${text.slice(0, 80)}`,
-      );
-      return { ok, reason: ok ? 'relevant' : 'irrelevant', text };
-    } catch (error) {
-      this.logger.warn(
-        `检索评估失败，按有召回放行：${error instanceof Error ? error.message : String(error)}`,
-      );
-      return {
-        ok: true,
-        reason: 'relevant',
-        text: '评估失败，按有召回处理',
-      };
-    }
+    return withObservation('retrieve-grade', async (update) => {
+      if (!hits.length) {
+        const empty = { ok: false, reason: 'empty', text: '未检索到资料' };
+        update({ input: { question, n: 0 }, output: empty });
+        return empty as HitGrade;
+      }
+      if (!this.apiKey) {
+        const fallback: HitGrade = {
+          ok: true,
+          reason: 'relevant',
+          text: '有召回（未配置评估模型）',
+        };
+        update({ input: { question, n: hits.length }, output: fallback });
+        return fallback;
+      }
+      try {
+        const parsed = await this.callJson(
+          gradeSchema,
+          GRADE_PROMPT,
+          `用户问题：${question}\n\n命中资料：\n${this.summarizeHits(hits)}`,
+        );
+        const ok = parsed.relevant;
+        const text =
+          parsed.reason.trim() || (ok ? '资料切题' : '资料不切题');
+        this.logger.log(
+          `检索评估：${ok ? '切题' : '不切题'} ${text.slice(0, 80)}`,
+        );
+        const grade: HitGrade = {
+          ok,
+          reason: ok ? 'relevant' : 'irrelevant',
+          text,
+        };
+        update({ input: { question, n: hits.length }, output: grade });
+        return grade;
+      } catch (error) {
+        this.logger.warn(
+          `检索评估失败，按有召回放行：${error instanceof Error ? error.message : String(error)}`,
+        );
+        const fallback: HitGrade = {
+          ok: true,
+          reason: 'relevant',
+          text: '评估失败，按有召回处理',
+        };
+        update({
+          input: { question, n: hits.length },
+          output: fallback,
+          metadata: { error: true },
+        });
+        return fallback;
+      }
+    });
   }
 
   async rewriteAfterRetrieve(
@@ -228,33 +254,56 @@ export class ChatQueryRewriteService {
     grade: HitGrade,
     hits: ChunkHit[],
   ): Promise<string> {
-    const fallback = this.distinctQuery(question, previousQuery);
-    if (!this.apiKey) return fallback;
+    return withObservation('rewrite-query', async (update) => {
+      const fallback = this.distinctQuery(question, previousQuery);
+      if (!this.apiKey) {
+        update({
+          input: { question, previousQuery },
+          output: { query: fallback },
+        });
+        return fallback;
+      }
 
-    const hitBlock = hits.length
-      ? `\n上次命中（不切题）：\n${this.summarizeHits(hits, 3)}`
-      : '\n上次无命中。';
-    try {
-      const parsed = await this.callJson(
-        retryRewriteSchema,
-        RETRY_REWRITE_PROMPT,
-        `用户问题：${question}\n上次检索词：${previousQuery}\n不足原因：${grade.text}${hitBlock}`,
-      );
-      const query = this.distinctQuery(
-        parsed.query.trim(),
-        previousQuery,
-      );
-      if (!query) return fallback;
-      this.logger.log(
-        `检索改写：${previousQuery.slice(0, 40)} → ${query.slice(0, 40)}`,
-      );
-      return query;
-    } catch (error) {
-      this.logger.warn(
-        `检索改写失败，回退原问题：${error instanceof Error ? error.message : String(error)}`,
-      );
-      return fallback;
-    }
+      const hitBlock = hits.length
+        ? `\n上次命中（不切题）：\n${this.summarizeHits(hits, 3)}`
+        : '\n上次无命中。';
+      try {
+        const parsed = await this.callJson(
+          retryRewriteSchema,
+          RETRY_REWRITE_PROMPT,
+          `用户问题：${question}\n上次检索词：${previousQuery}\n不足原因：${grade.text}${hitBlock}`,
+        );
+        const query = this.distinctQuery(
+          parsed.query.trim(),
+          previousQuery,
+        );
+        if (!query) {
+          update({
+            input: { question, previousQuery },
+            output: { query: fallback },
+          });
+          return fallback;
+        }
+        this.logger.log(
+          `检索改写：${previousQuery.slice(0, 40)} → ${query.slice(0, 40)}`,
+        );
+        update({
+          input: { question, previousQuery },
+          output: { query },
+        });
+        return query;
+      } catch (error) {
+        this.logger.warn(
+          `检索改写失败，回退原问题：${error instanceof Error ? error.message : String(error)}`,
+        );
+        update({
+          input: { question, previousQuery },
+          output: { query: fallback },
+          metadata: { error: true },
+        });
+        return fallback;
+      }
+    });
   }
 
   private async callJson<T>(

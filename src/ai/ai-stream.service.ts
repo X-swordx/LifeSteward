@@ -17,7 +17,10 @@ import {
   retrieveAndGrade,
   type GradedRetrieve,
 } from './agentic-retrieve.js';
-import { WebSearchService } from './web-search.service.js';
+import {
+  WebSearchService,
+  type WebSearchResult,
+} from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
 import {
   formatGraphContext,
@@ -28,6 +31,15 @@ import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChatSource } from './chat.types.js';
 import type { ChatStreamDto } from './dto/chat-stream.dto.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+import type {
+  ChatEvalHit,
+  ChatEvalSnapshot,
+} from './eval/eval.types.js';
+import {
+  updateCurrentTrace,
+  withObservation,
+  withTraceAttrs,
+} from '../observability/langfuse.js';
 
 const EXCERPT_LEN = 200;
 const MAX_MODEL_CALLS = 8;
@@ -143,14 +155,21 @@ interface TurnState {
   lastRetrieve?: GradedRetrieve;
 }
 
+type AgentEvalTrace = {
+  retrieves: GradedRetrieve[];
+  graphUsed: boolean;
+  webSnippets: string[];
+};
+
 interface TurnToolContext {
   question: string;
   topK: number;
   user: AuthUser;
-  res: ExpressResponse;
+  emit: (event: unknown) => void;
   persistSources: ChatSource[];
   state: TurnState;
   plan: ChatRoutePlan;
+  trace?: AgentEvalTrace;
 }
 
 interface UpstreamDelta {
@@ -224,11 +243,27 @@ export class AiStreamService {
       );
     }
 
+    return withObservation('chat-stream', (update) =>
+      withTraceAttrs(
+        { userId: user.userId, tags: ['ai-chat', 'agentic-rag'] },
+        () => this.runStreamChat(dto, user, res, question, update),
+      ),
+    );
+  }
+
+  private async runStreamChat(
+    dto: ChatStreamDto,
+    user: AuthUser,
+    res: ExpressResponse,
+    question: string,
+    update: (fields: Record<string, unknown>) => void,
+  ): Promise<void> {
     const session = dto.sessionId
       ? await this.sessions.touchTitle(user.userId, dto.sessionId, question)
       : await this.sessions.create(user.userId, {
           title: titleFromQuestion(question),
         });
+    updateCurrentTrace({ sessionId: session.id });
 
     this.initSse(res);
     let persistHistory: WorkingMessage[] = [];
@@ -266,100 +301,19 @@ export class AiStreamService {
       });
 
       const memHits = await memHitsP;
-      const tools = buildToolsForPlan(plan);
-      const allowedNames = new Set(tools.map((tool) => tool.function.name));
-      const persistSources: ChatSource[] = [];
-      const state: TurnState = { retrieveCount: 0 };
-
       const memoryMsg = this.longMemory.buildSystemMessage(memHits);
-      const messages: ChatMessage[] = [
-        { role: 'system', content: systemForPlan(plan) },
-        ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
-        ...history.map((message) => ({
-          role:
-            message.role === 'user' ? ('user' as const) : ('assistant' as const),
-          content: message.content,
-        })),
-        { role: 'user', content: question },
-      ];
+      const turn = await this.runAgentTurn({
+        question,
+        topK: dto.topK ?? 5,
+        user,
+        plan,
+        memoryMsg,
+        history,
+        emit: (event) => this.writeEvent(res, event),
+      });
+      const finalAnswer = turn.answer;
+      const citedSources = turn.sources;
 
-      let answerText = '';
-      let modelCalls = 0;
-      while (modelCalls < MAX_MODEL_CALLS) {
-        modelCalls += 1;
-        const round = await this.callModelStream(
-          messages,
-          modelCalls,
-          tools,
-          (event) => this.writeEvent(res, event),
-        );
-        answerText += round.contentText;
-        if (!round.toolCalls.length) break;
-
-        messages.push({
-          role: 'assistant',
-          content: round.contentText || null,
-          tool_calls: round.toolCalls.map((tc) => ({
-            id: tc.id,
-            type: 'function',
-            function: { name: tc.name, arguments: tc.arguments },
-          })),
-        });
-
-        for (const tc of round.toolCalls) {
-          this.writeEvent(res, {
-            type: 'tool-input-start',
-            toolCallId: tc.id,
-            toolName: tc.name,
-          });
-          this.writeEvent(res, {
-            type: 'tool-input-delta',
-            toolCallId: tc.id,
-            inputTextDelta: tc.arguments,
-          });
-
-          const parsed = parseToolArguments(tc.arguments);
-          this.writeEvent(res, {
-            type: 'tool-input-available',
-            toolCallId: tc.id,
-            toolName: tc.name,
-            input: parsed.input,
-          });
-
-          let output: unknown;
-          if (parsed.error) {
-            output = { query: '', items: [], error: parsed.error };
-          } else if (!allowedNames.has(tc.name)) {
-            output = { error: `未知工具：${tc.name}` };
-          } else {
-            output = await this.runTurnTool(tc.name, parsed.input, {
-              question,
-              topK: dto.topK ?? 5,
-              user,
-              res,
-              persistSources,
-              state,
-              plan,
-            });
-          }
-
-          this.writeEvent(res, {
-            type: 'tool-output-available',
-            toolCallId: tc.id,
-            output,
-          });
-
-          messages.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            content: JSON.stringify(output),
-          });
-        }
-      }
-
-      const answer = answerText.trim();
-      const citedSources = citedSourcesFor(answer, persistSources);
-      const finalAnswer = answer || '未能生成回答。';
       try {
         await this.sessions.appendTurn(
           user.userId,
@@ -387,6 +341,11 @@ export class AiStreamService {
         finalAnswer,
       );
 
+      update({
+        input: { question },
+        output: { answer: finalAnswer, sources: citedSources },
+        metadata: { intent: plan.intent },
+      });
       this.writeEvent(res, { type: 'finish' });
       this.endStream(res);
     } catch (error) {
@@ -396,6 +355,191 @@ export class AiStreamService {
       this.writeEvent(res, { type: 'finish' });
       this.endStream(res);
     }
+  }
+
+  private async runAgentTurn(opts: {
+    question: string;
+    topK: number;
+    user: AuthUser;
+    plan: ChatRoutePlan;
+    memoryMsg: string | null;
+    history: WorkingMessage[];
+    emit: (event: unknown) => void;
+    trace?: AgentEvalTrace;
+  }): Promise<{ answer: string; sources: ChatSource[] }> {
+    const { question, topK, user, plan, memoryMsg, history, emit, trace } =
+      opts;
+    const tools = buildToolsForPlan(plan);
+    const allowedNames = new Set(tools.map((tool) => tool.function.name));
+    const persistSources: ChatSource[] = [];
+    const state: TurnState = { retrieveCount: 0 };
+    const messages: ChatMessage[] = [
+      { role: 'system', content: systemForPlan(plan) },
+      ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
+      ...history.map((message) => ({
+        role:
+          message.role === 'user' ? ('user' as const) : ('assistant' as const),
+        content: message.content,
+      })),
+      { role: 'user', content: question },
+    ];
+
+    let answerText = '';
+    let modelCalls = 0;
+    while (modelCalls < MAX_MODEL_CALLS) {
+      modelCalls += 1;
+      const round = await this.callModelStream(messages, modelCalls, tools, emit);
+      answerText += round.contentText;
+      if (!round.toolCalls.length) break;
+
+      messages.push({
+        role: 'assistant',
+        content: round.contentText || null,
+        tool_calls: round.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: tc.arguments },
+        })),
+      });
+
+      for (const tc of round.toolCalls) {
+        emit({
+          type: 'tool-input-start',
+          toolCallId: tc.id,
+          toolName: tc.name,
+        });
+        emit({
+          type: 'tool-input-delta',
+          toolCallId: tc.id,
+          inputTextDelta: tc.arguments,
+        });
+
+        const parsed = parseToolArguments(tc.arguments);
+        emit({
+          type: 'tool-input-available',
+          toolCallId: tc.id,
+          toolName: tc.name,
+          input: parsed.input,
+        });
+
+        let output: unknown;
+        if (parsed.error) {
+          output = { query: '', items: [], error: parsed.error };
+        } else if (!allowedNames.has(tc.name)) {
+          output = { error: `未知工具：${tc.name}` };
+        } else {
+          output = await this.runTurnTool(tc.name, parsed.input, {
+            question,
+            topK,
+            user,
+            emit,
+            persistSources,
+            state,
+            plan,
+            trace,
+          });
+        }
+
+        emit({
+          type: 'tool-output-available',
+          toolCallId: tc.id,
+          output,
+        });
+
+        messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          content: JSON.stringify(output),
+        });
+      }
+    }
+
+    const trimmed = answerText.trim();
+    const sources = citedSourcesFor(trimmed, persistSources);
+    return { answer: trimmed || '未能生成回答。', sources };
+  }
+
+  async runForEval(
+    question: string,
+    topK: number,
+    user: AuthUser,
+  ): Promise<ChatEvalSnapshot> {
+    const trimmed = question.trim();
+    return withObservation('agentic-eval', async (update) => {
+      const [plan, memHits] = await Promise.all([
+        this.queryRewrite.classify(trimmed, []),
+        this.longMemory.search(user.userId, undefined, trimmed),
+      ]);
+      const trace: AgentEvalTrace = {
+        retrieves: [],
+        graphUsed: false,
+        webSnippets: [],
+      };
+      const base = {
+        question: trimmed,
+        intent: plan.intent,
+        allowRetrieve: plan.allowRetrieve,
+        allowGraph: plan.allowGraph,
+        allowWeb: plan.allowWeb,
+        graphQueries: plan.graphQueries,
+      };
+      if (!this.apiKey) {
+        const snapshot: ChatEvalSnapshot = {
+          ...base,
+          answer: '未配置 LLM Key，无法生成回答',
+          retrieveCount: 0,
+          rewritten: false,
+          graphUsed: false,
+          webUsed: false,
+          rawHits: [],
+          gradedHits: [],
+          webSnippet: '',
+        };
+        update({
+          input: { question: trimmed },
+          output: { answer: snapshot.answer, intent: plan.intent },
+        });
+        return snapshot;
+      }
+      const memoryMsg = this.longMemory.buildSystemMessage(memHits);
+      const turn = await this.runAgentTurn({
+        question: trimmed,
+        topK,
+        user,
+        history: [],
+        plan,
+        memoryMsg,
+        emit: () => undefined,
+        trace,
+      });
+      const last = trace.retrieves.at(-1);
+      const snapshot: ChatEvalSnapshot = {
+        ...base,
+        answer: turn.answer,
+        retrieveCount: trace.retrieves.length,
+        rewritten: Boolean(last?.eval.retried),
+        retryQuery: last?.eval.retryQuery,
+        retrieveEval: last?.eval,
+        graphUsed: trace.graphUsed,
+        webUsed: trace.webSnippets.length > 0,
+        rawHits: (last?.rawHits ?? []).map(toEvalHit),
+        gradedHits: trace.retrieves.flatMap((r) => r.hits).map(toEvalHit),
+        webSnippet: trace.webSnippets.join('\n\n'),
+      };
+      update({
+        input: { question: trimmed },
+        output: {
+          answer: snapshot.answer,
+          intent: plan.intent,
+          eval: snapshot.retrieveEval,
+        },
+        metadata: {
+          retrieveCount: snapshot.retrieveCount,
+          hitTitles: snapshot.rawHits.map((h) => h.documentTitle),
+        },
+      });
+      return snapshot;
+    });
   }
 
   private async loadWorkingHistory(
@@ -652,7 +796,7 @@ export class AiStreamService {
       return this.runGraphSearchTool(input, ctx);
     }
     if (name === 'web_search') {
-      return this.runWebSearchTool(input);
+      return this.runWebSearchTool(input, ctx);
     }
     return { error: `未知工具：${name}` };
   }
@@ -690,7 +834,8 @@ export class AiStreamService {
       previousQuery: ctx.state.lastRetrieve?.usedQuery,
     });
     ctx.state.lastRetrieve = result;
-    const emit = (event: unknown) => this.writeEvent(ctx.res, event);
+    ctx.trace?.retrieves.push(result);
+    const emit = ctx.emit;
     emit({ type: 'data-eval', data: result.eval });
 
     if (result.eval.reason === 'error') {
@@ -732,7 +877,7 @@ export class AiStreamService {
     if (last.eval.ok) {
       return { error: '当前资料已切题，无需改写', query: last.usedQuery };
     }
-    this.writeEvent(ctx.res, {
+    ctx.emit({
       type: 'data-status',
       data: { stage: 'rewrite', text: '正在改写检索词…' },
     });
@@ -768,7 +913,8 @@ export class AiStreamService {
       8,
       accessFromUser(ctx.user),
     );
-    this.writeEvent(ctx.res, { type: 'data-graph', data: hit });
+    if (ctx.trace) ctx.trace.graphUsed = true;
+    ctx.emit({ type: 'data-graph', data: hit });
     return {
       query: hit.query,
       entities: hit.entities,
@@ -781,6 +927,7 @@ export class AiStreamService {
 
   private async runWebSearchTool(
     input: Record<string, unknown>,
+    ctx: TurnToolContext,
   ): Promise<unknown> {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     if (!query) {
@@ -793,12 +940,15 @@ export class AiStreamService {
       const parsed = Number(input.count);
       if (Number.isFinite(parsed)) count = parsed;
     }
+    let result: WebSearchResult;
     try {
-      return await this.webSearch.search(query, count);
+      result = await this.webSearch.search(query, count);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { query, items: [], error: message };
+      result = { query, items: [], error: message };
     }
+    ctx.trace?.webSnippets.push(formatWebSnippet(result));
+    return result;
   }
 }
 
@@ -979,4 +1129,23 @@ function parseToolArguments(raw: string): {
   } catch {
     return { input: {}, error: '工具参数不是合法 JSON' };
   }
+}
+
+function formatWebSnippet(web: WebSearchResult): string {
+  if (web.error) return web.error;
+  if (!web.items.length) return '无结果。';
+  return web.items
+    .map((hit) => `${hit.title}\n${hit.url}\n${hit.snippet}`)
+    .join('\n\n');
+}
+
+function toEvalHit(hit: ChunkHit): ChatEvalHit {
+  const text = hit.content.replace(/\s+/g, ' ').trim();
+  return {
+    documentId: hit.documentId,
+    documentTitle: hit.documentTitle,
+    heading: hit.heading,
+    score: hit.score,
+    excerpt: text.length > 400 ? `${text.slice(0, 400)}...` : text,
+  };
 }

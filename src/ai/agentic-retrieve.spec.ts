@@ -354,4 +354,74 @@ describe('retrieveUntilRelevant', () => {
       retryQuery: '新词',
     });
   });
+
+  it('首轮切题返回 rawHits 与 retrieveCount=1', async () => {
+    const raw = hit();
+    const deps = setup({ hits: [raw] });
+    const result = await retrieveUntilRelevant({
+      question: '问题',
+      query: '词',
+      topK: 5,
+      retrieval: deps.retrieval,
+      rewrite: deps.rewrite,
+    });
+    expect(result.rawHits).toEqual([raw]);
+    expect(result.retrieveCount).toBe(1);
+  });
+
+  it('首轮 error 返回 rawHits=[] 与 retrieveCount=1', async () => {
+    const deps = setup({ hits: new Error('boom') });
+    const result = await retrieveUntilRelevant({
+      question: '问题',
+      query: '词',
+      topK: 5,
+      retrieval: deps.retrieval,
+      rewrite: deps.rewrite,
+    });
+    expect(result.rawHits).toEqual([]);
+    expect(result.retrieveCount).toBe(1);
+  });
+
+  it('改写为空时保留首轮 rawHits、retrieveCount=1', async () => {
+    const raw = hit();
+    const deps = setup({
+      hits: [raw],
+      grades: [{ ok: false, reason: 'irrelevant', text: '不切题' }],
+    });
+    deps.rewriteAfterRetrieve.mockResolvedValue('');
+    const result = await retrieveUntilRelevant({
+      question: '问题',
+      query: '词',
+      topK: 5,
+      retrieval: deps.retrieval,
+      rewrite: deps.rewrite,
+    });
+    expect(result.hits).toEqual([]);
+    expect(result.rawHits).toEqual([raw]);
+    expect(result.retrieveCount).toBe(1);
+  });
+
+  it('两轮完成返回第二次 rawHits 与 retrieveCount=2', async () => {
+    const first = hit('doc-1');
+    const second = hit('doc-2');
+    const deps = setup({
+      grades: [
+        { ok: false, reason: 'irrelevant', text: '不切题' },
+        { ok: true, reason: 'relevant', text: '切题' },
+      ],
+    });
+    deps.retrieve
+      .mockResolvedValueOnce([first])
+      .mockResolvedValueOnce([second]);
+    deps.rewriteAfterRetrieve.mockResolvedValue('新词');
+    const result = await retrieveUntilRelevant({
+      question: '问题',
+      query: '旧词',
+      topK: 5,
+      retrieval: deps.retrieval,
+      rewrite: deps.rewrite,
+    });
+    expect(result.rawHits).toEqual([second]);
+    expect(result.retrieveCount).toBe(2);
+  });
 });

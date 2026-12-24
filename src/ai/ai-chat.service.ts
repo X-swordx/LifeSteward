@@ -26,8 +26,24 @@ import { accessFromUser } from '../document/document-access.js';
 import type { ChatSource } from './chat.types.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type { ChunkHit } from '../pipeline/types/pipeline.types.js';
+import type {
+  ChatEvalHit,
+  ChatEvalSnapshot,
+} from './eval/eval.types.js';
+import {
+  withObservation,
+  withTraceAttrs,
+} from '../observability/langfuse.js';
 
 export type { ChatSource } from './chat.types.js';
+
+export type ChatOptions = { persist?: boolean; includeEval?: boolean };
+export type ChatResult = {
+  sessionId: string | null;
+  answer: string;
+  sources: ChatSource[];
+  eval?: ChatEvalSnapshot;
+};
 
 const EXCERPT_LEN = 200;
 const CITATION_PATTERN = '\\[(\\d+)\\]';
@@ -86,11 +102,10 @@ export class AiChatService {
     topK = 5,
     user?: AuthUser,
     sessionId?: string,
-  ): Promise<{
-    sessionId: string | null;
-    answer: string;
-    sources: ChatSource[];
-  }> {
+    options?: ChatOptions,
+  ): Promise<ChatResult> {
+    const persist = options?.persist !== false;
+    const includeEval = Boolean(options?.includeEval);
     const trimmed = question.trim();
     if (!trimmed) {
       return {
@@ -99,7 +114,34 @@ export class AiChatService {
         sources: [] as ChatSource[],
       };
     }
+    return withObservation('ai-chat', (update) =>
+      withTraceAttrs(
+        { userId: user?.userId, sessionId, tags: ['ai-chat', 'agentic-rag'] },
+        () =>
+          this.runChatTurn({
+            trimmed,
+            topK,
+            user,
+            sessionId,
+            persist,
+            includeEval,
+            update,
+          }),
+      ),
+    );
+  }
 
+  private async runChatTurn(opts: {
+    trimmed: string;
+    topK: number;
+    user?: AuthUser;
+    sessionId?: string;
+    persist: boolean;
+    includeEval: boolean;
+    update: (fields: Record<string, unknown>) => void;
+  }): Promise<ChatResult> {
+    const { trimmed, topK, user, sessionId, persist, includeEval, update } =
+      opts;
     const history = user
       ? await this.loadWorkingHistory(user.userId, sessionId)
       : [];
@@ -142,19 +184,67 @@ export class AiChatService {
         : undefined;
     const memHits = await memHitsP;
 
+    const snapshot = (answer: string): ChatEvalSnapshot => ({
+      question: trimmed,
+      answer,
+      intent: plan.intent,
+      allowRetrieve: plan.allowRetrieve,
+      allowGraph: plan.allowGraph,
+      allowWeb: plan.allowWeb,
+      graphQueries: plan.graphQueries,
+      retrieveCount: retrieved?.retrieveCount ?? 0,
+      rewritten: Boolean(retrieved?.eval.retried),
+      retryQuery: retrieved?.eval.retryQuery,
+      retrieveEval: retrieved?.eval,
+      graphUsed: Boolean(graphHit),
+      webUsed: Boolean(web),
+      rawHits: (retrieved?.rawHits ?? []).map(toEvalHit),
+      gradedHits: hits.map(toEvalHit),
+      webSnippet: web
+        ? web.error ||
+          web.items
+            .map((i) => `${i.title}\n${i.url}\n${i.snippet}`)
+            .join('\n')
+        : '',
+    });
+
+    const finish = (
+      answer: string,
+      sources: ChatSource[],
+      sid: string | null,
+    ): ChatResult => {
+      const evalSnap = snapshot(answer);
+      update({
+        input: { question: trimmed },
+        output: { answer, intent: plan.intent, eval: retrieved?.eval },
+        metadata: {
+          intent: plan.intent,
+          retrieveCount: evalSnap.retrieveCount,
+          hitTitles: evalSnap.rawHits.map((h) => h.documentTitle),
+        },
+      });
+      return {
+        sessionId: sid,
+        answer,
+        sources,
+        ...(includeEval ? { eval: evalSnap } : {}),
+      };
+    };
+
     if (plan.intent === 'kb' && kbInsufficient && !hasGraph) {
       const answer = '知识库里没有相关内容。';
       const sources: ChatSource[] = [];
-      const session = user
-        ? await this.sessions.appendTurn(
-            user.userId,
-            sessionId,
-            trimmed,
-            answer,
-            sources,
-          )
-        : null;
-      if (user && session) {
+      const session =
+        persist && user
+          ? await this.sessions.appendTurn(
+              user.userId,
+              sessionId,
+              trimmed,
+              answer,
+              sources,
+            )
+          : null;
+      if (persist && user && session) {
         await this.shortMemory.appendTurn(
           user.userId,
           session.id,
@@ -169,11 +259,7 @@ export class AiChatService {
           answer,
         );
       }
-      return {
-        sessionId: session?.id ?? sessionId ?? null,
-        answer,
-        sources,
-      };
+      return finish(answer, sources, session?.id ?? sessionId ?? null);
     }
 
     if (!this.apiKey) {
@@ -204,17 +290,18 @@ export class AiChatService {
       { role: 'user', content: userTurn },
     ]);
     const sources = this.toCitedSources(answer, hits);
-    const session = user
-      ? await this.sessions.appendTurn(
-          user.userId,
-          sessionId,
-          trimmed,
-          answer,
-          sources,
-        )
-      : null;
+    const session =
+      persist && user
+        ? await this.sessions.appendTurn(
+            user.userId,
+            sessionId,
+            trimmed,
+            answer,
+            sources,
+          )
+        : null;
 
-    if (user && session) {
+    if (persist && user && session) {
       await this.shortMemory.appendTurn(
         user.userId,
         session.id,
@@ -233,11 +320,7 @@ export class AiChatService {
     this.logger.log(
       `RAG 对话完成：hits=${hits.length}, cited=${sources.length}, answerLength=${answer.length}`,
     );
-    return {
-      sessionId: session?.id ?? sessionId ?? null,
-      answer,
-      sources,
-    };
+    return finish(answer, sources, session?.id ?? sessionId ?? null);
   }
 
   private async loadWorkingHistory(
@@ -408,4 +491,15 @@ export class AiChatService {
     prompt += '若资料不足以回答，明确说不知道。回答简洁，必要时列出条目。';
     return prompt;
   }
+}
+
+function toEvalHit(hit: ChunkHit): ChatEvalHit {
+  const text = hit.content.replace(/\s+/g, ' ').trim();
+  return {
+    documentId: hit.documentId,
+    documentTitle: hit.documentTitle,
+    heading: hit.heading,
+    score: hit.score,
+    excerpt: text.length > 400 ? `${text.slice(0, 400)}...` : text,
+  };
 }

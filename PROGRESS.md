@@ -34,13 +34,39 @@
 
 ## 阶段 E · 上线能力
 
-- [ ] v19 金标评测 + Langfuse
+- [x] v19 金标评测 + Langfuse（commit 待提交 · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
 - [ ] v20 MinerU 精准解析
 - [ ] v21 分类/评论/点赞/收藏/分享/版本/通知
 
 ---
 
 ## 当前任务
+
+**v19 已完成** ✅ — 任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)（commit 待提交 · tag learn-v19）
+
+目标：建立 9 条金标评测集与 9 个离线评测器（6 确定性 + 3 judge），用原生
+fetch + AsyncLocalStorage 实现最小 Langfuse Ingestion 客户端（trace / span /
+score，Basic Auth）；在线 `/ai/chat` 与 `/ai/chat/stream` 自动埋点，离线
+`eval:rag` 并发跑金标并输出指标 / 上报分数，未配置 `LANGFUSE_*` 时降级为仅终端
+打印；不引入新依赖、不改数据库。
+
+- [x] T1 `eval.types.ts` + `golden-dataset.ts`（9 条金标：chitchat / kb-hit / kb-empty / web / rewrite，含 expectedOutput 路由·标题·要点·禁用事实）
+- [x] T2 `evaluators.ts`（6 确定性 + 3 judge：intent_match / tool_policy / rewrite_loop / hit_at_5 / precision_at_5 / false_hit / refusal_quality / completeness / groundedness；`toEvaluator` 过滤 null，`AGENT_EVALUATORS` 9 项）
+- [x] T3 `observability/langfuse.ts`（AsyncLocalStorage 传播、trace/span/score、Basic Auth ingestion、500ms 防抖 / 50 条 flush、失败仅 warn、未配置 no-op；`main.ts` 启动 / 关闭接入）
+- [x] T4 在线埋点（`agentic-retrieve`、`chat-query-rewrite` 的 intent / retrieve / grade / rewrite 子 span；异常标 ERROR 原样抛）
+- [x] T5 `AiChatService`（`persist` / `includeEval` 选项、`eval` 快照、默认 HTTP 响应不变）+ `agentic-retrieve` 返回 `rawHits` / `retrieveCount` + `AiStreamService.runForEval`（复用 Agent 循环、不建会话不写记忆、无副作用快照）
+- [x] T6 `run-experiment.ts` + `.env.example` + `package.json`（`pnpm eval:rag`；`EVAL_FILTER / EVAL_CONCURRENCY / EVAL_JUDGE_MODEL / EVAL_USER_ID`；汇总输出；配置 Langfuse 上报 trace + score，未配置只打终端）
+- [x] T7 单元测试 + build / lint / test（新增 `langfuse.spec.ts` / `evaluators.spec.ts` 并扩展 `agentic-retrieve` / `ai-chat` / `ai-stream` spec；39 个文件 / 488 条全绿（v18 基线 37 / 455，+2 文件 / +33 条）；build 通过；lint 仅剩既有 5 条 `document.service.ts` 告警）
+- [x] T8 E2E / 清理（真实基础设施 + 3100 带 Langfuse / 3101 无 Langfuse + stub 4011 LLM / 4012 Mem0 / 4013 Bocha / 4014 Langfuse ingestion；54 项断言全通过：基线 6 / 启动 3 / 文档 2 / 在线追踪 18 / 禁用 3 / 会话回归 4 / eval#1 3 / eval#2 7 / eval#3 2 / 清理 6，0 失败；真实 E2E stdout 渲染 3 张终端截图并 push 到画布「20 · v19 E2E 实测截图」区块（`wgt_pr8v0waf` / `wgt_yzyhcm62` / `wgt_973m2yqq`）；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES 0、Neo4j 0、Redis DBSIZE 0；3100/3101/4011–4014 端口释放，临时目录已删）
+- [x] T9 文档 / PROGRESS / 画布（任务卡 §10 实测、§13 验收清单与 §14 实测结果、PROGRESS v19 小节、画布 v19 区块 28 元素与阶段 E 版本行 `v19 · 金标评测 + Langfuse ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 233 / 元素 499；commit 待提交 · tag learn-v19）
+
+v19 规划要点：
+
+- **金标是回归尺子**：9 条金标覆盖 chitchat / kb-hit / kb-empty / web / rewrite / 拒答，`expectedOutput` 驱动 9 个评测器；无对应期望的指标返回 null，实验输出与 Langfuse score 都跳过；
+- **离线评测无副作用**：`eval:rag` 走独立 Nest application context，经 `runForEval` 复用线上 Agent 工具循环但不建会话、不写短 / 长期记忆；`EVAL_FILTER` 支持 id 或 suite，`EVAL_CONCURRENCY` 默认 2，无匹配输出 `（没有匹配的金标题目）`；
+- **Langfuse 是最小原生实现**：`AsyncLocalStorage` 传播 trace，`withTraceAttrs` 建 / 合并 trace，`withObservation` 建 span 并记录 input/output/metadata，异常标 ERROR；500ms 防抖 / 50 条立即 flush，Basic Auth 上报 `/api/public/ingestion`，失败只 warn 丢弃本批；
+- **默认行为不变**：未配置 `LANGFUSE_*` 全链路 no-op；`/ai/chat` 默认响应不新增 `eval`；`/ai/chat/stream` 事件序列与 v18 回归保持一致；
+- 已知限制：无 OTel 自动埋点、不抓 token 级 generation 与 usage / cost；上报失败不做本地持久化重试；judge 失败跳过该指标；金标集 9 条为本地开发回归集；标题金标依赖文档标题含指定子串（详见任务卡 §15）。
 
 **v18 已完成** ✅ — 任务卡：[docs/v18-graph-retrieval.md](docs/v18-graph-retrieval.md)（commit 6a3be43 · tag learn-v18）
 

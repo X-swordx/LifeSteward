@@ -1233,4 +1233,157 @@ describe('AiChatService', () => {
 
     expect(graph.retrieveForChat).not.toHaveBeenCalled();
   });
+
+  it('默认返回不含 eval；includeEval 返回完整知识库快照', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('答案 [1]')));
+    const { service } = createService({ OPENAI_API_KEY: 'key' });
+
+    const plain = await service.chat('年假怎么请', 5, user());
+    expect('eval' in plain).toBe(false);
+
+    const withEval = await service.chat('年假怎么请', 5, user(), undefined, {
+      includeEval: true,
+    });
+    expect(withEval.eval).toMatchObject({
+      question: '年假怎么请',
+      answer: '答案 [1]',
+      intent: 'kb',
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+      graphQueries: [],
+      retrieveCount: 1,
+      rewritten: false,
+      graphUsed: false,
+      webUsed: false,
+      webSnippet: '',
+    });
+    expect(withEval.eval?.rawHits).toHaveLength(2);
+    expect(withEval.eval?.gradedHits).toHaveLength(2);
+    expect(withEval.eval?.rawHits[0]).toMatchObject({
+      documentId: 'doc-a',
+      documentTitle: '文档-a',
+      excerpt: '正文-a',
+    });
+    expect(withEval.eval?.retrieveEval).toMatchObject({
+      ok: true,
+      reason: 'ok',
+      query: '年假怎么请',
+    });
+  });
+
+  it('persist=false 不写会话 / 短期记忆 / 长期记忆，仍返回快照', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('答案 [1]')));
+    const { service, sessions, shortMemory, longMemory, retrieval } =
+      createService({ OPENAI_API_KEY: 'key' });
+
+    const result = await service.chat('年假怎么请', 5, user(), undefined, {
+      persist: false,
+      includeEval: true,
+    });
+
+    expect(retrieval.retrieve).toHaveBeenCalled();
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+    expect(shortMemory.appendTurn).not.toHaveBeenCalled();
+    expect(longMemory.rememberTurn).not.toHaveBeenCalled();
+    expect(result.sessionId).toBeNull();
+    expect(result.eval?.intent).toBe('kb');
+  });
+
+  it('固定话术 + includeEval：快照使用固定答案且无命中', async () => {
+    const { service, sessions } = createService({}, []);
+
+    const result = await service.chat('年会', 5, user(), 's-1', {
+      persist: false,
+      includeEval: true,
+    });
+
+    expect(sessions.appendTurn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      sessionId: 's-1',
+      answer: '知识库里没有相关内容。',
+      sources: [],
+    });
+    expect(result.eval).toMatchObject({
+      question: '年会',
+      answer: '知识库里没有相关内容。',
+      intent: 'kb',
+      retrieveCount: 1,
+      rawHits: [],
+      gradedHits: [],
+      webUsed: false,
+    });
+  });
+
+  it('改写再查快照：retrieveCount=2、rewritten、retryQuery', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('答案 [1]')));
+    const { service, queryRewrite, retrieval } = createService(
+      { OPENAI_API_KEY: 'key' },
+      [hit('b')],
+    );
+    queryRewrite.gradeHits
+      .mockResolvedValueOnce({ ok: false, reason: 'irrelevant', text: '不切题' })
+      .mockResolvedValueOnce({ ok: true, reason: 'relevant', text: '切题' });
+    queryRewrite.rewriteAfterRetrieve.mockResolvedValue('新检索词');
+    retrieval.retrieve
+      .mockResolvedValueOnce([hit('a')])
+      .mockResolvedValueOnce([hit('b')]);
+
+    const result = await service.chat('加班餐补', 5, user(), undefined, {
+      persist: false,
+      includeEval: true,
+    });
+
+    expect(result.eval).toMatchObject({
+      retrieveCount: 2,
+      rewritten: true,
+      retryQuery: '新检索词',
+      retrieveEval: {
+        ok: true,
+        reason: 'retried_ok',
+        retried: true,
+        query: '加班餐补',
+        retryQuery: '新检索词',
+      },
+    });
+    expect(result.eval?.rawHits.map((h) => h.documentTitle)).toEqual(['文档-b']);
+    expect(result.eval?.gradedHits.map((h) => h.documentTitle)).toEqual([
+      '文档-b',
+    ]);
+  });
+
+  it('web 意图快照：webUsed=true 且拼接 webSnippet', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('汇率 7.1')));
+    const { service, queryRewrite, webSearch } = createService({
+      OPENAI_API_KEY: 'key',
+    });
+    queryRewrite.classify.mockResolvedValue({
+      intent: 'web',
+      label: '联网搜索',
+      query: '今天汇率',
+      graphQueries: [],
+      allowRetrieve: false,
+      allowGraph: false,
+      allowWeb: true,
+    });
+    webSearch.search.mockResolvedValue({
+      query: '今天汇率',
+      items: [
+        { title: '汇率行情', url: 'https://example.com/rate', snippet: '7.1' },
+      ],
+    });
+
+    const result = await service.chat('今天汇率', 5, user(), undefined, {
+      persist: false,
+      includeEval: true,
+    });
+
+    expect(result.eval).toMatchObject({
+      allowRetrieve: false,
+      allowWeb: true,
+      webUsed: true,
+      retrieveCount: 0,
+      webSnippet: '汇率行情\nhttps://example.com/rate\n7.1',
+    });
+  });
 });

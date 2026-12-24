@@ -1911,4 +1911,214 @@ describe('AiStreamService', () => {
       '[DONE]',
     ]);
   });
+
+  describe('runForEval', () => {
+    it('无 Key 返回 baseline 快照，不调 LLM、不落库不写记忆', async () => {
+      const { service, sessions, shortMemory, longMemory, queryRewrite } =
+        createDeps({ config: {} });
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const snapshot = await service.runForEval('你好', 5, user());
+
+      expect(queryRewrite.classify).toHaveBeenCalledWith('你好', []);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(snapshot).toMatchObject({
+        question: '你好',
+        answer: '未配置 LLM Key，无法生成回答',
+        intent: 'kb',
+        retrieveCount: 0,
+        rewritten: false,
+        graphUsed: false,
+        webUsed: false,
+        rawHits: [],
+        gradedHits: [],
+        webSnippet: '',
+      });
+      expect(sessions.create).not.toHaveBeenCalled();
+      expect(sessions.touchTitle).not.toHaveBeenCalled();
+      expect(sessions.appendTurn).not.toHaveBeenCalled();
+      expect(shortMemory.appendTurn).not.toHaveBeenCalled();
+      expect(longMemory.rememberTurn).not.toHaveBeenCalled();
+    });
+
+    it('kb 首轮切题：快照记录 rawHits/gradedHits，且不建会话不写记忆', async () => {
+      const { service, sessions, shortMemory, longMemory, graph } =
+        createDeps();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          toolStream({
+            id: 'call-1',
+            name: 'retrieve_knowledge',
+            arguments: JSON.stringify({ query: '年假' }),
+          }),
+        )
+        .mockResolvedValueOnce(textStream({ content: '答案 [1]' }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const snapshot = await service.runForEval('年假怎么请', 5, user());
+
+      expect(snapshot).toMatchObject({
+        question: '年假怎么请',
+        answer: '答案 [1]',
+        intent: 'kb',
+        allowRetrieve: true,
+        retrieveCount: 1,
+        rewritten: false,
+        graphUsed: false,
+        webUsed: false,
+        webSnippet: '',
+      });
+      expect(snapshot.retrieveEval).toMatchObject({
+        ok: true,
+        reason: 'ok',
+        query: '年假',
+      });
+      expect(snapshot.rawHits.map((h) => h.documentTitle)).toEqual([
+        '文档-a',
+        '文档-b',
+      ]);
+      expect(snapshot.gradedHits.map((h) => h.documentTitle)).toEqual([
+        '文档-a',
+        '文档-b',
+      ]);
+      expect(graph.retrieveForChat).not.toHaveBeenCalled();
+      expect(sessions.create).not.toHaveBeenCalled();
+      expect(sessions.touchTitle).not.toHaveBeenCalled();
+      expect(sessions.appendTurn).not.toHaveBeenCalled();
+      expect(shortMemory.appendTurn).not.toHaveBeenCalled();
+      expect(longMemory.rememberTurn).not.toHaveBeenCalled();
+    });
+
+    it('改写再查：retrieveCount=2、rewritten、retryQuery 与 gradedHits 正确', async () => {
+      const { service, queryRewrite, retrieval } = createDeps({
+        hits: [hit('a'), hit('b')],
+      });
+      queryRewrite.gradeHits
+        .mockResolvedValueOnce({
+          ok: false,
+          reason: 'irrelevant',
+          text: '不切题',
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          reason: 'relevant',
+          text: '切题',
+        });
+      queryRewrite.rewriteAfterRetrieve.mockResolvedValue('餐补 报销');
+      retrieval.retrieve
+        .mockResolvedValueOnce([hit('a')])
+        .mockResolvedValueOnce([hit('b')]);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          toolStream({
+            id: 'call-1',
+            name: 'retrieve_knowledge',
+            arguments: JSON.stringify({ query: '加班餐补' }),
+          }),
+        )
+        .mockResolvedValueOnce(
+          toolStream({
+            id: 'call-2',
+            name: 'rewrite_query',
+            arguments: JSON.stringify({}),
+          }),
+        )
+        .mockResolvedValueOnce(
+          toolStream({
+            id: 'call-3',
+            name: 'retrieve_knowledge',
+            arguments: JSON.stringify({ query: '餐补 报销' }),
+          }),
+        )
+        .mockResolvedValueOnce(textStream({ content: '答案 [1]' }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const snapshot = await service.runForEval('加班餐补怎么报', 5, user());
+
+      expect(snapshot.retrieveCount).toBe(2);
+      expect(snapshot.rewritten).toBe(true);
+      expect(snapshot.retryQuery).toBe('餐补 报销');
+      expect(snapshot.retrieveEval).toMatchObject({
+        ok: true,
+        reason: 'retried_ok',
+        retried: true,
+        query: '加班餐补',
+        retryQuery: '餐补 报销',
+      });
+      expect(snapshot.rawHits.map((h) => h.documentTitle)).toEqual(['文档-b']);
+      expect(snapshot.gradedHits.map((h) => h.documentTitle)).toEqual(['文档-b']);
+    });
+
+    it('图谱工具被调用时 graphUsed=true', async () => {
+      const { service, queryRewrite, graph } = createDeps();
+      queryRewrite.classify.mockResolvedValue({
+        intent: 'kb',
+        label: '知识库',
+        query: '发票如何报销',
+        graphQueries: ['发票'],
+        allowRetrieve: true,
+        allowGraph: true,
+        allowWeb: false,
+      });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          toolStream(
+            {
+              id: 'call-1',
+              name: 'retrieve_knowledge',
+              arguments: JSON.stringify({ query: '发票 报销' }),
+            },
+            {
+              id: 'call-2',
+              name: 'retrieve_graph',
+              arguments: JSON.stringify({ query: '发票' }),
+            },
+          ),
+        )
+        .mockResolvedValueOnce(textStream({ content: '答案 [1]' }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const snapshot = await service.runForEval('发票如何报销', 5, user());
+
+      expect(graph.retrieveForChat).toHaveBeenCalledWith(
+        ['发票', '发票'],
+        8,
+        accessFromUser(user()),
+      );
+      expect(snapshot.graphUsed).toBe(true);
+      expect(snapshot.retrieveCount).toBe(1);
+    });
+
+    it('联网工具被调用时 webUsed=true 且记录 webSnippet', async () => {
+      const { service, queryRewrite, webSearch } = createDeps();
+      queryRewrite.classify.mockResolvedValue(webPlan('今天汇率'));
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          toolStream({
+            id: 'call-1',
+            name: 'web_search',
+            arguments: JSON.stringify({ query: '今天汇率' }),
+          }),
+        )
+        .mockResolvedValueOnce(textStream({ content: '汇率 7.1' }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const snapshot = await service.runForEval('今天汇率', 5, user());
+
+      expect(webSearch.search).toHaveBeenCalledWith('今天汇率', 5);
+      expect(snapshot).toMatchObject({
+        allowRetrieve: false,
+        allowWeb: true,
+        retrieveCount: 0,
+        graphUsed: false,
+        webUsed: true,
+        webSnippet: '网页\nhttps://example.com/a\n摘要',
+      });
+    });
+  });
 });

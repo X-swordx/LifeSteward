@@ -1,6 +1,12 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule, ObserveInstrument } from './app.module.js';
+import {
+  shutdownLangfuseTracing,
+  startLangfuseTracing,
+} from './observability/langfuse.js';
+
+startLangfuseTracing();
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -21,6 +27,10 @@ async function bootstrap() {
     }),
   );
 
+  app.enableShutdownHooks();
   await app.listen(process.env.PORT ?? 3000);
 }
 await bootstrap();
+process.once('beforeExit', () => {
+  void shutdownLangfuseTracing();
+});
