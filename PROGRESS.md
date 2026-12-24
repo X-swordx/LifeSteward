@@ -34,7 +34,7 @@
 
 ## 阶段 E · 上线能力
 
-- [x] v19 金标评测 + Langfuse（commit 待提交 · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
+- [x] v19 金标评测 + Langfuse（commit f2484dd · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
 - [ ] v20 MinerU 精准解析
 - [ ] v21 分类/评论/点赞/收藏/分享/版本/通知
 
@@ -42,7 +42,7 @@
 
 ## 当前任务
 
-**v19 已完成** ✅ — 任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)（commit 待提交 · tag learn-v19）
+**v19 已完成** ✅ — 任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)（commit f2484dd · tag learn-v19）
 
 目标：建立 9 条金标评测集与 9 个离线评测器（6 确定性 + 3 judge），用原生
 fetch + AsyncLocalStorage 实现最小 Langfuse Ingestion 客户端（trace / span /
@@ -58,7 +58,7 @@ score，Basic Auth）；在线 `/ai/chat` 与 `/ai/chat/stream` 自动埋点，�
 - [x] T6 `run-experiment.ts` + `.env.example` + `package.json`（`pnpm eval:rag`；`EVAL_FILTER / EVAL_CONCURRENCY / EVAL_JUDGE_MODEL / EVAL_USER_ID`；汇总输出；配置 Langfuse 上报 trace + score，未配置只打终端）
 - [x] T7 单元测试 + build / lint / test（新增 `langfuse.spec.ts` / `evaluators.spec.ts` 并扩展 `agentic-retrieve` / `ai-chat` / `ai-stream` spec；39 个文件 / 488 条全绿（v18 基线 37 / 455，+2 文件 / +33 条）；build 通过；lint 仅剩既有 5 条 `document.service.ts` 告警）
 - [x] T8 E2E / 清理（真实基础设施 + 3100 带 Langfuse / 3101 无 Langfuse + stub 4011 LLM / 4012 Mem0 / 4013 Bocha / 4014 Langfuse ingestion；54 项断言全通过：基线 6 / 启动 3 / 文档 2 / 在线追踪 18 / 禁用 3 / 会话回归 4 / eval#1 3 / eval#2 7 / eval#3 2 / 清理 6，0 失败；真实 E2E stdout 渲染 3 张终端截图并 push 到画布「20 · v19 E2E 实测截图」区块（`wgt_pr8v0waf` / `wgt_yzyhcm62` / `wgt_973m2yqq`）；清理后 PG 活跃用户 3 / 团队 2 / 成员 3 / 活跃文档 0 / 全部文档 159 / 会话 0 / 消息 0 / `kh_user_role` 4 / 权限 17 / 角色绑定 11 / 角色 3 / 审核 0，Mongo 总数 163 / 活跃 1，ES 0、Neo4j 0、Redis DBSIZE 0；3100/3101/4011–4014 端口释放，临时目录已删）
-- [x] T9 文档 / PROGRESS / 画布（任务卡 §10 实测、§13 验收清单与 §14 实测结果、PROGRESS v19 小节、画布 v19 区块 28 元素与阶段 E 版本行 `v19 · 金标评测 + Langfuse ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 233 / 元素 499；commit 待提交 · tag learn-v19）
+- [x] T9 文档 / PROGRESS / 画布（任务卡 §10 实测、§13 验收清单与 §14 实测结果、PROGRESS v19 小节、画布 v19 区块 28 元素与阶段 E 版本行 `v19 · 金标评测 + Langfuse ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；画布版本 233 / 元素 499；commit f2484dd · tag learn-v19）
 
 v19 规划要点：
 
