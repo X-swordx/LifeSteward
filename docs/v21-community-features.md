@@ -1742,7 +1742,7 @@ NotificationEntity,
   文字元素 `v21e2e_title_BFC710` / `v21e2e_subtitle_AE26B1` /
   `v21e2e_cap1_B37A83` / `v21e2e_cap2_B4F318` / `v21e2e_cap3_AA5778` /
   `v21e2e_footer_1085AD`，图片元素 `wgt_y1ar6eze` / `wgt_jtwjxo3w` /
-  `wgt_vq7j3m2n`；重拉验证画布版本 252 /
+  `wgt_vq7j3m2n`；重拉验证画布版本 257 /
   元素 573，`--measure` 0 文本溢出；元素清单保存
   `knowledge-hub-backend/.canvasagents/v21-elements.json`（28 个业务元素）与
   `v21-e2e-elements.json`（9 个 E2E 元素）。

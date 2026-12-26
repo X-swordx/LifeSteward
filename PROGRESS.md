@@ -36,13 +36,13 @@
 
 - [x] v19 金标评测 + Langfuse（commit f2484dd · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
 - [x] v20 MinerU 精准解析（commit 181481c · tag learn-v20；任务卡：[docs/v20-mineru-parse.md](docs/v20-mineru-parse.md)）
-- [x] v21 分类/评论/点赞/收藏/分享/版本/通知（commit 待提交 · tag learn-v21；任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)）
+- [x] v21 分类/评论/点赞/收藏/分享/版本/通知（commit 40ce478 · tag learn-v21；任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)）
 
 ---
 
 ## 当前任务
 
-**v21 已完成** ✅ — 任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)（commit 待提交 · tag learn-v21）
+**v21 已完成** ✅ — 任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)（commit 40ce478 · tag learn-v21）
 
 目标：补齐知识库社区能力——分类树（种子 制度规范 / 技术文档 / 操作手册，3 个新
 权限）、文档分类 + `mine` 我的文档、点赞 / 收藏（计数 + 详情 flags + 我的收藏 ACL）、
@@ -58,7 +58,7 @@
 - [x] T6 版本历史 + `DocumentService` / 控制器 / 模块接线（v1 初始快照、正文变更 previous+next、回滚生成新版本、唯一冲突 23505 忽略；`mine` 优先 `authorId`；版本表不存 wordCount）
 - [x] T7 单元测试 + build / lint / test（46 个文件 / 585 条全绿（v20 基线 41 / 524，+5 文件 / +61 条）；`pnpm build` 通过；`pnpm lint` 仅剩既有 4 条 `document.service.ts` `no-misused-spread` 告警）
 - [x] T8 E2E / 清理（真实基础设施：PG / Mongo / Redis / ES / Neo4j / RustFS，`RABBITMQ_ENABLED=false`、`DOCUMENT_REQUIRE_APPROVAL=false`，app3100 显式非密钥 env；194 / 194 断言全通过：第 1 页 63 / 第 2 页 98 / 第 3 页 33，0 失败；真实 stdout 209 行渲染 3 张终端截图并 push 到画布「22 · v21 E2E 实测截图」区块（`wgt_y1ar6eze` / `wgt_jtwjxo3w` / `wgt_vq7j3m2n`）；清理后 PG activeUsers 3 / activeTeams 2 / teamMembers 3 / activeDocs 0 / allDocs 159 / sessions 0 / messages 0 / userRoles 4 / permissions 20 / rolePermissions 11 / roles 3 / reviews 0 / activeCategories 3 / allCategories 3 / comments 0 / likes 0 / favorites 0 / shares 0 / versions 0 / notifications 0，Mongo 163 / 活跃 1，Redis 0，ES 0，Neo4j 0，RustFS 11 keys；3100 端口释放，临时目录已删）
-- [x] T9 文档 / PROGRESS / 画布（任务卡 §8 / §11 / §12、PROGRESS v21 小节、画布 v21 业务区块 28 元素与阶段 E 版本行 `v21 · 分类/评论/点赞/收藏/分享/版本/通知 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；重拉后画布版本 252 / 元素 573；提交 / tag 待「v21 完成了」）
+- [x] T9 文档 / PROGRESS / 画布（任务卡 §8 / §11 / §12、PROGRESS v21 小节、画布 v21 业务区块 28 元素与阶段 E 版本行 `v21 · 分类/评论/点赞/收藏/分享/版本/通知 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；重拉后画布版本 257 / 元素 573；commit 40ce478 · tag learn-v21）
 
 v21 规划要点：
 
