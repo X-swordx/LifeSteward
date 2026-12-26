@@ -14,6 +14,8 @@ import type { DocumentPipelinePublisher } from '../mq/document-pipeline.publishe
 import type { PipelineOrchestrator } from '../pipeline/pipeline.orchestrator.js';
 import type { RustfsService } from '../storage/rustfs.service.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
+import type { CategoryService } from './category.service.js';
+import type { DocumentVersionService } from './document-version.service.js';
 
 function createService(approvalConfig?: string) {
   const em = {
@@ -33,7 +35,10 @@ function createService(approvalConfig?: string) {
     updateOne: vi.fn(async () => ({ matchedCount: 1 })),
     deleteOne: vi.fn(async () => ({ deletedCount: 1 })),
     findOne: vi.fn(() => ({
-      lean: async () => ({ content: '# 正文' }),
+      lean: async () => ({ content: '# 正文', version: 1 }),
+    })),
+    findOneAndUpdate: vi.fn(() => ({
+      lean: async () => ({ content: '新正文', version: 2 }),
     })),
   };
 
@@ -66,6 +71,16 @@ function createService(approvalConfig?: string) {
     updateVisibility: vi.fn(async () => undefined),
   };
 
+  const categories = {
+    namesByIds: vi.fn(async () => new Map<string, string>()),
+    assertActive: vi.fn(async () => undefined),
+  };
+
+  const versions = {
+    recordInitial: vi.fn(async () => undefined),
+    recordContentChange: vi.fn(async () => undefined),
+  };
+
   const service = new DocumentService(
     em as unknown as EntityManager,
     contentModel as unknown as Model<DocumentContentDocument>,
@@ -74,6 +89,8 @@ function createService(approvalConfig?: string) {
     publisher as unknown as DocumentPipelinePublisher,
     reviewService as unknown as DocumentReviewService,
     pipeline as unknown as PipelineOrchestrator,
+    categories as unknown as CategoryService,
+    versions as unknown as DocumentVersionService,
   );
 
   return {
@@ -83,6 +100,8 @@ function createService(approvalConfig?: string) {
     publisher,
     reviewService,
     pipeline,
+    categories,
+    versions,
   };
 }
 
@@ -473,7 +492,9 @@ describe('DocumentService 更新', () => {
   it('正文不存在 → 400', async () => {
     const { service, em, contentModel } = createService();
     em.findOne.mockResolvedValue(makeDoc());
-    contentModel.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
+    contentModel.findOne.mockReturnValueOnce({
+      lean: async () => null,
+    });
 
     await expect(
       service.update(
@@ -655,5 +676,227 @@ describe('DocumentService 状态流转', () => {
     ).rejects.toThrow('无权修改该文档');
     expect(em.save).not.toHaveBeenCalled();
     expect(contentModel.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe('DocumentService v21 分类 / mine / 版本 / NUL', () => {
+  it('创建时校验分类并记录初始版本', async () => {
+    const { service, em, categories, versions } = createService();
+
+    await service.create(
+      {
+        title: '标题',
+        content: '正文',
+        categoryId: ' 7000000000000000001 ',
+      } as CreateDocumentDto,
+      makeActor(),
+    );
+
+    expect(categories.assertActive).toHaveBeenCalledWith('7000000000000000001');
+    const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.categoryId).toBe('7000000000000000001');
+    expect(versions.recordInitial).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentId: payload.id,
+        version: 1,
+        title: '标题',
+        content: '正文',
+        userId: '10001',
+      }),
+    );
+  });
+
+  it('创建时空白分类归一化为 null，不调用校验', async () => {
+    const { service, em, categories, versions } = createService();
+
+    await service.create(
+      { title: '标题', content: '正文', categoryId: '   ' } as CreateDocumentDto,
+      makeActor(),
+    );
+
+    expect(categories.assertActive).not.toHaveBeenCalled();
+    const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.categoryId).toBeNull();
+    expect(versions.recordInitial).toHaveBeenCalledTimes(1);
+  });
+
+  it('创建时分类不存在 → 透传错误且不写 Mongo', async () => {
+    const { service, contentModel, categories } = createService();
+    categories.assertActive.mockRejectedValueOnce(new Error('分类不存在'));
+
+    await expect(
+      service.create(
+        {
+          title: '标题',
+          content: '正文',
+          categoryId: 'missing',
+        } as CreateDocumentDto,
+        makeActor(),
+      ),
+    ).rejects.toThrow('分类不存在');
+    expect(contentModel.create).not.toHaveBeenCalled();
+  });
+
+  it('列表 mine 覆盖 authorId，并回填 categoryName', async () => {
+    const { service, em, categories } = createService();
+    const qb = createQueryBuilderMock();
+    qb.getManyAndCount.mockResolvedValueOnce([
+      [makeDoc({ id: 'd1', categoryId: 'cat-1' })],
+      1,
+    ]);
+    em.createQueryBuilder.mockReturnValue(qb);
+    categories.namesByIds.mockResolvedValueOnce(
+      new Map([['cat-1', '技术文档']]),
+    );
+
+    const result = await service.findAll(
+      { mine: true, authorId: 'someone-else' } as never,
+      makeActor({ userId: '10001', roles: [RoleCode.ADMIN] }),
+    );
+
+    expect(qb.andWhere).toHaveBeenCalledWith('doc.authorId = :authorId', {
+      authorId: '10001',
+    });
+    expect(categories.namesByIds).toHaveBeenCalledWith(['cat-1']);
+    expect(result.items[0]).toMatchObject({
+      id: 'd1',
+      categoryName: '技术文档',
+    });
+  });
+
+  it('列表无分类时 categoryName 为 null，未传 mine 仍按 authorId 过滤', async () => {
+    const { service, em } = createService();
+    const qb = createQueryBuilderMock();
+    qb.getManyAndCount.mockResolvedValueOnce([[makeDoc({ id: 'd2' })], 1]);
+    em.createQueryBuilder.mockReturnValue(qb);
+
+    const result = await service.findAll(
+      { authorId: 'other' } as never,
+      makeActor({ roles: [RoleCode.ADMIN] }),
+    );
+
+    expect(qb.andWhere).toHaveBeenCalledWith('doc.authorId = :authorId', {
+      authorId: 'other',
+    });
+    expect(result.items[0]).toMatchObject({ id: 'd2', categoryName: null });
+  });
+
+  it('详情返回 categoryName；无分类为 null', async () => {
+    const { service, em, categories } = createService();
+    em.findOne.mockResolvedValue(makeDoc({ categoryId: 'cat-1' }));
+    categories.namesByIds.mockResolvedValueOnce(
+      new Map([['cat-1', '制度规范']]),
+    );
+
+    await expect(
+      service.findOne('doc-1', makeActor()),
+    ).resolves.toMatchObject({ categoryName: '制度规范' });
+
+    categories.namesByIds.mockClear();
+    em.findOne.mockResolvedValue(makeDoc());
+    await expect(
+      service.findOne('doc-1', makeActor()),
+    ).resolves.toMatchObject({ categoryName: null });
+    expect(categories.namesByIds).not.toHaveBeenCalled();
+  });
+
+  it('更新正文：清理 NUL、写下一版本并记录 previous/next', async () => {
+    const { service, em, contentModel, versions } = createService();
+    em.findOne.mockResolvedValue(
+      makeDoc({ summary: '旧摘要', wordCount: 10 }),
+    );
+
+    const result = await service.update(
+      'doc-1',
+      {
+        content: '新\u0000正文',
+        title: '新标题',
+      } as UpdateDocumentDto,
+      makeActor(),
+    );
+
+    expect(contentModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'content-1', deleted: false },
+      {
+        $set: {
+          content: '新正文',
+          contentLength: 3,
+          contentSummary: '新正文',
+          version: 2,
+        },
+      },
+      { new: true },
+    );
+    expect(versions.recordContentChange).toHaveBeenCalledWith({
+      previous: {
+        documentId: 'doc-1',
+        version: 1,
+        title: '原标题',
+        content: '# 正文',
+        summary: '旧摘要',
+        wordCount: 10,
+        userId: '10001',
+      },
+      next: {
+        documentId: 'doc-1',
+        version: 2,
+        title: '新标题',
+        content: '新正文',
+        summary: '旧摘要',
+        wordCount: 3,
+        userId: '10001',
+      },
+    });
+    expect(result.content).toBe('新正文');
+    expect(result.wordCount).toBe(3);
+  });
+
+  it('更新正文：旧正文 version 缺失按 1 处理并递增', async () => {
+    const { service, em, contentModel, versions } = createService();
+    em.findOne.mockResolvedValue(makeDoc());
+    contentModel.findOne.mockReturnValueOnce({
+      lean: async () => ({ content: '旧正文' }),
+    });
+
+    await service.update(
+      'doc-1',
+      { content: '新正文' } as UpdateDocumentDto,
+      makeActor(),
+    );
+
+    expect(contentModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        $set: expect.objectContaining({ version: 2 }),
+      }),
+      { new: true },
+    );
+    expect(versions.recordContentChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        previous: expect.objectContaining({ version: 1 }),
+        next: expect.objectContaining({ version: 2 }),
+      }),
+    );
+  });
+
+  it('更新分类：校验新分类，空白归一化为 null', async () => {
+    const { service, em, categories } = createService();
+    em.findOne.mockResolvedValue(makeDoc());
+
+    const result = await service.update(
+      'doc-1',
+      { categoryId: 'cat-2' } as UpdateDocumentDto,
+      makeActor(),
+    );
+    expect(categories.assertActive).toHaveBeenCalledWith('cat-2');
+    expect(result.categoryId).toBe('cat-2');
+
+    em.findOne.mockResolvedValue(makeDoc({ categoryId: 'cat-2' }));
+    const cleared = await service.update(
+      'doc-1',
+      { categoryId: '' } as UpdateDocumentDto,
+      makeActor(),
+    );
+    expect(cleared.categoryId).toBeNull();
   });
 });

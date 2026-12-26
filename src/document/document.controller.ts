@@ -26,6 +26,7 @@ import { Roles } from '../auth/decorators/roles.decorator.js';
 import { RequirePermission } from '../auth/decorators/require-permission.decorator.js';
 import { RoleCode } from '../common/constants/roles.js';
 import { PermissionCode } from '../common/constants/permissions.js';
+import { DocumentSocialService } from './document-social.service.js';
 
 /**
  * 文档接口层：只负责接收参数并调用 Service，不写业务逻辑。
@@ -44,6 +45,7 @@ export class DocumentController {
   constructor(
     private readonly documentService: DocumentService,
     private readonly reviewService: DocumentReviewService,
+    private readonly social: DocumentSocialService,
   ) {}
 
   @Post()
@@ -189,8 +191,10 @@ export class DocumentController {
 
   @Get(':id')
   @RequirePermission(PermissionCode.documentList)
-  findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.documentService.findOne(id, user);
+  async findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    const doc = await this.documentService.findOne(id, user);
+    const flags = await this.social.flags(id, user.userId);
+    return Object.assign({}, doc, flags);
   }
 
   @Patch(':id')

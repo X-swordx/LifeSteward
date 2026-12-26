@@ -29,6 +29,7 @@ import { FileParserService } from './parser/file-parser.service.js';
 import {
   decodeUploadFilename,
   getExtension,
+  stripNullBytes,
   titleFromFilename,
 } from './parser/utils/markdown.util.js';
 import { RustfsService } from '../storage/rustfs.service.js';
@@ -41,6 +42,8 @@ import {
   canWriteDocument,
 } from './document-access.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
+import { CategoryService } from './category.service.js';
+import { DocumentVersionService } from './document-version.service.js';
 
 @Injectable()
 export class DocumentService {
@@ -60,6 +63,8 @@ export class DocumentService {
     private readonly reviewService: DocumentReviewService,
     /** 已发布文档改可见性时的三套索引增量同步 */
     private readonly pipeline: PipelineOrchestrator,
+    private readonly categories: CategoryService,
+    private readonly versions: DocumentVersionService,
   ) { }
 
   /**
@@ -86,6 +91,7 @@ export class DocumentService {
       throw new BadRequestException('开启审核时请先创建草稿，再提交发布/审核');
     }
 
+    const categoryId = await this.normalizeCategoryId(dto.categoryId);
     const id = nextSnowflakeId();
     const wordCount = this.countWords(dto.content);
     const status = requestedStatus;
@@ -109,7 +115,7 @@ export class DocumentService {
         title: dto.title,
         contentId,
         summary: dto.summary,
-        categoryId: dto.categoryId,
+        categoryId,
         teamId: dto.teamId,
         authorId: actor.userId,
         coverImage: dto.coverImage,
@@ -126,6 +132,15 @@ export class DocumentService {
       });
 
       const saved = await this.em.save(doc);
+      await this.versions.recordInitial({
+        documentId: id,
+        version: 1,
+        title: dto.title,
+        content: dto.content,
+        summary: dto.summary ?? null,
+        wordCount,
+        userId: actor.userId,
+      });
 
       // 只有免审模式能走到这里；审核模式创建即发布已在上方拒绝
       if (status === DocumentStatus.Published) {
@@ -278,7 +293,9 @@ export class DocumentService {
     if (query.teamId) {
       qb.andWhere('doc.teamId = :teamId', { teamId: query.teamId });
     }
-    if (query.authorId) {
+    if (query.mine) {
+      qb.andWhere('doc.authorId = :authorId', { authorId: user?.userId ?? '' });
+    } else if (query.authorId) {
       qb.andWhere('doc.authorId = :authorId', { authorId: query.authorId });
     }
     // 注意：status 可能是 0（草稿），所以要用 !== undefined 判断，而不是 if(query.status)
@@ -291,8 +308,24 @@ export class DocumentService {
       .take(pageSize);
 
     const [items, total] = await qb.getManyAndCount();
+    const names = await this.categories.namesByIds(
+      items
+        .map((item) => item.categoryId)
+        .filter((id): id is string => Boolean(id)),
+    );
 
-    return { items, total, page, pageSize };
+    return {
+      items: items.map((item) =>
+        Object.assign({}, item, {
+          categoryName: item.categoryId
+            ? (names.get(item.categoryId) ?? null)
+            : null,
+        }),
+      ),
+      total,
+      page,
+      pageSize,
+    };
   }
 
   /**
@@ -309,12 +342,16 @@ export class DocumentService {
     if (user && !canReadDocument(doc, accessFromUser(user))) {
       throw new ForbiddenException('无权查看该文档');
     }
+    const categoryName = await this.categoryNameOf(doc.categoryId);
     // .lean() 返回普通对象，避免把 Mongoose Document 的额外行为带进返回值。
     // 正文缺失不让元数据一起 404：回退空串，便于暴露并修复不一致数据。
     const contentDoc = await this.contentModel
       .findOne({ _id: doc.contentId, deleted: false })
       .lean();
-    return { ...doc, content: contentDoc?.content ?? '' };
+    return Object.assign({}, doc, {
+      categoryName,
+      content: contentDoc?.content ?? '',
+    });
   }
 
   /**
@@ -363,22 +400,63 @@ export class DocumentService {
 
     if (dto.content !== undefined) {
       contentChanged = true;
+      dto.content = stripNullBytes(dto.content);
       newContent = dto.content;
       const contentSummary = dto.summary ?? this.buildContentSummary(dto.content);
-      const result = await this.contentModel.updateOne(
-        { _id: doc.contentId, deleted: false },
-        {
-          $set: {
-            content: dto.content,
-            contentLength: dto.content.length,
-            contentSummary
-          }, $inc: { version: 1 }
-        },
-      );
-      if (result.matchedCount === 0) {
-        throw new BadRequestException(`Document content ${doc.contentId} not found`);
+      const previous = await this.contentModel
+        .findOne({ _id: doc.contentId, deleted: false })
+        .lean();
+      if (!previous) {
+        throw new BadRequestException(
+          `Document content ${doc.contentId} not found`,
+        );
       }
-      doc.wordCount = this.countWords(dto.content);
+      const oldVersion =
+        previous.version && previous.version > 0 ? previous.version : 1;
+      const newVersion = oldVersion + 1;
+      const updated = await this.contentModel
+        .findOneAndUpdate(
+          { _id: doc.contentId, deleted: false },
+          {
+            $set: {
+              content: dto.content,
+              contentLength: dto.content.length,
+              contentSummary,
+              version: newVersion,
+            },
+          },
+          { new: true },
+        )
+        .lean();
+      if (!updated) {
+        throw new BadRequestException(
+          `Document content ${doc.contentId} not found`,
+        );
+      }
+      const nextTitle = dto.title ?? doc.title;
+      const nextSummary = dto.summary ?? doc.summary ?? null;
+      const nextWordCount = this.countWords(dto.content);
+      await this.versions.recordContentChange({
+        previous: {
+          documentId: doc.id,
+          version: oldVersion,
+          title: doc.title,
+          content: previous.content ?? '',
+          summary: doc.summary ?? null,
+          wordCount: doc.wordCount ?? 0,
+          userId: actor.userId,
+        },
+        next: {
+          documentId: doc.id,
+          version: newVersion,
+          title: nextTitle,
+          content: dto.content,
+          summary: nextSummary,
+          wordCount: nextWordCount,
+          userId: actor.userId,
+        },
+      });
+      doc.wordCount = nextWordCount;
     } else if (dto.summary !== undefined) {
       // 只改摘要：同步 Mongo 的预览字段
       const result = await this.contentModel.updateOne(
@@ -392,7 +470,9 @@ export class DocumentService {
     // —— 元数据字段（有传才覆盖）——
     if (dto.title !== undefined) doc.title = dto.title;
     if (dto.summary !== undefined) doc.summary = dto.summary;
-    if (dto.categoryId !== undefined) doc.categoryId = dto.categoryId;
+    if (dto.categoryId !== undefined) {
+      doc.categoryId = await this.normalizeCategoryId(dto.categoryId);
+    }
     if (dto.teamId !== undefined) doc.teamId = dto.teamId;
     if (dto.coverImage !== undefined) doc.coverImage = dto.coverImage;
     if (dto.tags !== undefined) doc.tags = dto.tags;
@@ -618,6 +698,19 @@ export class DocumentService {
         );
       }
     }
+  }
+
+  private async normalizeCategoryId(categoryId?: string | null) {
+    const next = categoryId?.trim() || null;
+    if (!next) return null;
+    await this.categories.assertActive(next);
+    return next;
+  }
+
+  private async categoryNameOf(categoryId?: string | null) {
+    if (!categoryId) return null;
+    const names = await this.categories.namesByIds([categoryId]);
+    return names.get(categoryId) ?? null;
   }
 
   /** 从 Mongo 读取正文（发布 / 审核通过后建索引用） */

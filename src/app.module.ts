@@ -27,6 +27,14 @@ import { GraphModule } from './graph/graph.module.js';
 import { AiModule } from './ai/ai.module.js';
 import { AiSessionEntity } from './ai/entities/ai-session.entity.js';
 import { AiMessageEntity } from './ai/entities/ai-message.entity.js';
+import { CategoryEntity } from './document/entities/category.entity.js';
+import { CommentEntity } from './document/entities/comment.entity.js';
+import { DocumentLikeEntity } from './document/entities/document-like.entity.js';
+import { DocumentFavoriteEntity } from './document/entities/document-favorite.entity.js';
+import { DocumentShareEntity } from './document/entities/document-share.entity.js';
+import { DocumentVersionEntity } from './document/entities/document-version.entity.js';
+import { NotificationEntity } from './notification/notification.entity.js';
+import { NotificationModule } from './notification/notification.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -84,6 +92,13 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
           TeamMemberEntity,
           AiSessionEntity,
           AiMessageEntity,
+          CategoryEntity,
+          CommentEntity,
+          DocumentLikeEntity,
+          DocumentFavoriteEntity,
+          DocumentShareEntity,
+          DocumentVersionEntity,
+          NotificationEntity,
         ],
         // 表结构由 init-scripts/postgresql/init.sql 管理，禁止 TypeORM 自动改表。
         synchronize: false,
@@ -98,6 +113,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
         ),
       }),
     }),
+    NotificationModule,
     DocumentModule,
     AuthModule,
     TeamModule,

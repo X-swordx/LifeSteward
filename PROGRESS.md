@@ -36,11 +36,39 @@
 
 - [x] v19 金标评测 + Langfuse（commit f2484dd · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
 - [x] v20 MinerU 精准解析（commit 181481c · tag learn-v20；任务卡：[docs/v20-mineru-parse.md](docs/v20-mineru-parse.md)）
-- [ ] v21 分类/评论/点赞/收藏/分享/版本/通知
+- [x] v21 分类/评论/点赞/收藏/分享/版本/通知（commit 待提交 · tag learn-v21；任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)）
 
 ---
 
 ## 当前任务
+
+**v21 已完成** ✅ — 任务卡：[docs/v21-community-features.md](docs/v21-community-features.md)（commit 待提交 · tag learn-v21）
+
+目标：补齐知识库社区能力——分类树（种子 制度规范 / 技术文档 / 操作手册，3 个新
+权限）、文档分类 + `mine` 我的文档、点赞 / 收藏（计数 + 详情 flags + 我的收藏 ACL）、
+一层评论（级联软删 + 通知）、公开分享（密码 / 过期 / 关闭 / 下架保护）、版本历史
+（v1 初始 / 正文变更双快照 / 回滚生成新版本）、站内通知（已读 / 全部已读 / 管理员
+广播）；新增 7 张 PG 表、3 个权限码（权限总数 20）；不引入新依赖。
+
+- [x] T1 数据库 / 权限 / NUL 工具 / 实体与 DTO（`init.sql` 7 张表 / 索引 / 3 种子分类 / 3 权限幂等；`stripNullBytes` + `cleanMarkdown` 清 NUL；`PermissionCode` 新增 `document:category` / `document:category:query` / `document:version`；ESM `.js` 导入与 `bigintTransformer`）
+- [x] T2 `CategoryService` + `CategoryController`（树 / CRUD / `namesByIds` / `assertActive` / 父级与循环校验 / 子分类与文档删除保护 / `categoryName` 列表与详情注入）
+- [x] T3 `NotificationModule`（notify / list / unreadCount / markRead / markAllRead / 广播；仅 JWT，广播仅管理员）
+- [x] T4 `DocumentSocialService` + 互动控制器（点赞 / 收藏 toggle、计数 clamp、详情 flags、我的收藏分页 ACL；评论顶层 / 一层回复 / 软删级联 / 计数 / 通知；admin 可删他人评论、非作者 reviewer 403）
+- [x] T5 `DocumentShareService` + `ShareController`（公开 preview / access、密码 bcrypt 校验、过期 / 关闭 / 下架保护、token 5 次查重、列表无 `passwordHash`）
+- [x] T6 版本历史 + `DocumentService` / 控制器 / 模块接线（v1 初始快照、正文变更 previous+next、回滚生成新版本、唯一冲突 23505 忽略；`mine` 优先 `authorId`；版本表不存 wordCount）
+- [x] T7 单元测试 + build / lint / test（46 个文件 / 585 条全绿（v20 基线 41 / 524，+5 文件 / +61 条）；`pnpm build` 通过；`pnpm lint` 仅剩既有 4 条 `document.service.ts` `no-misused-spread` 告警）
+- [x] T8 E2E / 清理（真实基础设施：PG / Mongo / Redis / ES / Neo4j / RustFS，`RABBITMQ_ENABLED=false`、`DOCUMENT_REQUIRE_APPROVAL=false`，app3100 显式非密钥 env；194 / 194 断言全通过：第 1 页 63 / 第 2 页 98 / 第 3 页 33，0 失败；真实 stdout 209 行渲染 3 张终端截图并 push 到画布「22 · v21 E2E 实测截图」区块（`wgt_y1ar6eze` / `wgt_jtwjxo3w` / `wgt_vq7j3m2n`）；清理后 PG activeUsers 3 / activeTeams 2 / teamMembers 3 / activeDocs 0 / allDocs 159 / sessions 0 / messages 0 / userRoles 4 / permissions 20 / rolePermissions 11 / roles 3 / reviews 0 / activeCategories 3 / allCategories 3 / comments 0 / likes 0 / favorites 0 / shares 0 / versions 0 / notifications 0，Mongo 163 / 活跃 1，Redis 0，ES 0，Neo4j 0，RustFS 11 keys；3100 端口释放，临时目录已删）
+- [x] T9 文档 / PROGRESS / 画布（任务卡 §8 / §11 / §12、PROGRESS v21 小节、画布 v21 业务区块 28 元素与阶段 E 版本行 `v21 · 分类/评论/点赞/收藏/分享/版本/通知 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；重拉后画布版本 252 / 元素 573；提交 / tag 待「v21 完成了」）
+
+v21 规划要点：
+
+- **社交能力与文档主流程解耦**：互动 / 分享 / 版本 / 通知各自独立 Service + Controller，`DocumentService` 只接分类校验与 `categoryName` 注入、`mine` 过滤和版本记录钩子；正文更新前统一 `stripNullBytes`，版本快照与正文一致；
+- **分类是软引用**：种子分类 3 个（sort 1 / 2 / 3），文档只存 `categoryId`；创建 / 更新校验分类存在且启用，删除前检查子分类与该分类下文档；分类名通过 `namesByIds` 批量注入列表 / 详情；
+- **互动与通知一体**：点赞 / 评论触发站内通知（自己给自己不通知），收藏不通知；评论只允许一层回复，删顶层评论软删级联；评论空字符串由 DTO 拦截、纯空格由 service 兜底；参考实现允许 admin 删除他人评论；
+- **分享安全边界**：公开接口 `@Public()` 但只返回预览字段 / 校验后正文；密码只存 bcrypt hash 且列表不返回；过期、关闭、文档下架分别返回明确 4xx；token 12 位 base64url、5 次查重；
+- **版本不可变**：创建写 v1，正文变化写 previous + next 双快照，仅元数据变化不写；回滚复用 `DocumentService.update` 生成新版本而不是改历史；同版本唯一冲突 23505 忽略；
+- **E2E 决策与实测口径**：`RABBITMQ_ENABLED=false` 跳过 MQ 索引投递（ES / Neo4j 保持基线 0），仍用真实 PG / Mongo / Redis / ES / Neo4j / RustFS 与显式非密钥环境变量；发布 / 下架、分享、版本、通知、清理均走真实数据库；
+- 已知限制：点赞 / 收藏计数非严格事务、评论仅一层且无编辑 / 分页、分类同层可重名、分享无访问统计 / 防爆破限流、版本全量快照无清理 / diff、回滚受文档状态限制、通知仅站内落库、我的收藏内存过滤分页（详见任务卡 §13）。
 
 **v20 已完成** ✅ — 任务卡：[docs/v20-mineru-parse.md](docs/v20-mineru-parse.md)（commit 181481c · tag learn-v20）
 

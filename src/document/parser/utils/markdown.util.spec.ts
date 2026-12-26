@@ -4,6 +4,7 @@ import {
   decodeUploadFilename,
   escapeTableCell,
   getExtension,
+  stripNullBytes,
   titleFromFilename,
   toMarkdownTable,
 } from './markdown.util.js';
@@ -12,6 +13,16 @@ describe('markdown.util', () => {
   it('cleanMarkdown 统一换行并压缩空行', () => {
     expect(cleanMarkdown('  a\r\n\r\n\r\n\r\nb  ')).toBe('a\n\n\nb');
     expect(cleanMarkdown('')).toBe('');
+  });
+
+  it('stripNullBytes 去掉 NUL，不误伤普通文本', () => {
+    expect(stripNullBytes('a\u0000b\u0000c')).toBe('abc');
+    expect(stripNullBytes('正常文本')).toBe('正常文本');
+    expect(stripNullBytes('')).toBe('');
+  });
+
+  it('cleanMarkdown 先清理 NUL 再统一换行', () => {
+    expect(cleanMarkdown('a\u0000\r\n\u0000b')).toBe('a\nb');
   });
 
   it('escapeTableCell 转义竖线并把换行压成空格', () => {
