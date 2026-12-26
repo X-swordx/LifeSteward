@@ -4,6 +4,7 @@ import { DocumentController } from './document.controller.js';
 import { DocumentReviewService } from './document-review.service.js';
 import { DocumentService } from './document.service.js';
 import { FileParserService } from './parser/file-parser.service.js';
+import { MineruParser } from './parser/mineru.parser.js';
 import { PipelineModule } from '../pipeline/pipeline.module.js';
 import {
   DocumentContent,
@@ -19,7 +20,12 @@ import {
     PipelineModule,
   ],
   controllers: [DocumentController],
-  providers: [DocumentService, DocumentReviewService, FileParserService],
+  providers: [
+    DocumentService,
+    DocumentReviewService,
+    FileParserService,
+    MineruParser,
+  ],
   exports: [DocumentService, DocumentReviewService, FileParserService],
 })
 export class DocumentModule { }

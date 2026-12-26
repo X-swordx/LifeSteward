@@ -1056,11 +1056,7 @@ function packRetrieveResult(
       .map((hit, i) => {
         const source = sources[i];
         const heading = hit.heading ? ` / ${hit.heading}` : '';
-        const snippet =
-          hit.content.length > 800
-            ? `${hit.content.slice(0, 800)}...`
-            : hit.content;
-        return `[${source.index}] ${hit.documentTitle}${heading}\n${snippet}`;
+        return `[${source.index}] ${hit.documentTitle}${heading}\n${hit.content}`;
       })
       .join('\n\n'),
     ...extra,

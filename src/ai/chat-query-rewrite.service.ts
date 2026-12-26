@@ -100,7 +100,7 @@ const GRADE_PROMPT =
   '## 判定\n' +
   '- relevant=true：资料与问题属于同一主题，或涉及同一制度、政策、岗位、流程，可用来回答问题\n' +
   '- relevant=false：资料只是字面有相同词语但主题不同（例如问「加班餐补怎么报」，命中「差旅报销制度」），或只是泛泛提及、无法支持回答\n' +
-  '- 只根据给出的标题和摘录判断，不要假设知识库里还有别的文档\n' +
+  '- 只根据给定标题和正文判断，不要假设库里还有别的文档\n' +
   '- 不要因为资料提到相关词语就判为切题\n' +
   '- 只输出 JSON：{"relevant":true,"reason":"一句话理由"}，不要输出解释或其他文字';
 
@@ -364,8 +364,7 @@ export class ChatQueryRewriteService {
       .map((hit, i) => {
         const heading = hit.heading ? ` / ${hit.heading}` : '';
         const score = Number.isFinite(hit.score) ? hit.score.toFixed(2) : '-';
-        const snippet = hit.content.replace(/\s+/g, ' ').trim().slice(0, 180);
-        return `${i + 1}. ${hit.documentTitle}${heading}（分=${score}）\n${snippet}`;
+        return `${i + 1}. ${hit.documentTitle}${heading}（分=${score}）\n${hit.content.trim()}`;
       })
       .join('\n');
   }

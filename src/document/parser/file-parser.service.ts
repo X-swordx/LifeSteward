@@ -1,19 +1,35 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { RustfsService } from '../../storage/rustfs.service.js';
-import { parseDocx } from './parsers/docx.parser.js';
-import { parsePdf } from './parsers/pdf.parser.js';
+import { MineruParser } from './mineru.parser.js';
 import { parsePlainText } from './parsers/plain-text.parser.js';
-import { parsePptx } from './parsers/pptx.parser.js';
-import { parseXlsx } from './parsers/xlsx.parser.js';
 import { getExtension } from './utils/markdown.util.js';
 
-const SUPPORTED_EXTENSIONS = new Set([
+/**
+ * MinerU 精准解析支持的扩展名。
+ * PDF、图片、Doc/Docx、Ppt/PPTx、Xls/Xlsx。
+ */
+const MINERU_EXTENSIONS = new Set([
   'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'jp2',
+  'webp',
+  'gif',
+  'bmp',
+  'doc',
   'docx',
-  'xlsx',
+  'ppt',
   'pptx',
-  'txt',
-  'md',
+  'xls',
+  'xlsx',
+]);
+
+/** txt / md 本地直读，不走 MinerU */
+const LOCAL_TEXT_EXTENSIONS = new Set(['txt', 'md']);
+
+const SUPPORTED_EXTENSIONS = new Set([
+  ...MINERU_EXTENSIONS,
+  ...LOCAL_TEXT_EXTENSIONS,
 ]);
 
 export interface ParseInput {
@@ -23,25 +39,33 @@ export interface ParseInput {
 }
 
 /**
- * 解析分发层：按扩展名选择具体 parser。
+ * 文件 → Markdown 解析服务。
  *
- * parser 本身保持纯函数，不感知对象存储；
- * PDF 抽图通过回调注入，以后换 OSS 只改这里。
+ * PDF / 图片 / Office 走 MinerU，结果 zip 里的图片上传 RustFS 并回写 Markdown。
+ * txt / md 按 UTF-8 原样读出。
+ * 解析结果为空或格式不支持时抛 BadRequestException。
  */
 @Injectable()
 export class FileParserService {
   private readonly logger = new Logger(FileParserService.name);
 
-  constructor(private readonly rustfs: RustfsService) {}
+  constructor(private readonly mineru: MineruParser) {}
 
-  isSupported(ext: string): boolean {
-    return SUPPORTED_EXTENSIONS.has(ext.toLowerCase());
+  /** 是否为已支持的扩展名（大小写不敏感） */
+  isSupported(extension: string): boolean {
+    return SUPPORTED_EXTENSIONS.has(extension.toLowerCase());
   }
 
   supportedList(): string {
     return [...SUPPORTED_EXTENSIONS].join(', ');
   }
 
+  /**
+   * 将上传文件解析为 Markdown 字符串。
+   *
+   * - pdf / 图片 / doc(x) / ppt(x) / xls(x)：MinerU 精准解析
+   * - txt / md：本地读取
+   */
   async parse(file: ParseInput): Promise<string> {
     const extension = getExtension(file.originalname);
 
@@ -55,46 +79,17 @@ export class FileParserService {
       throw new BadRequestException('文件内容为空');
     }
 
-    const startedAt = Date.now();
-    let markdown: string;
+    const start = Date.now();
+    const result = MINERU_EXTENSIONS.has(extension)
+      ? await this.mineru.parse(file)
+      : parsePlainText(file.buffer);
 
-    switch (extension) {
-      case 'txt':
-      case 'md':
-        markdown = parsePlainText(file.buffer);
-        break;
-      case 'docx':
-        markdown = await parseDocx(file.buffer);
-        break;
-      case 'pptx':
-        markdown = await parsePptx(file.buffer);
-        break;
-      case 'xlsx':
-        markdown = await this.parseXlsxWithFallback(file.buffer);
-        break;
-      case 'pdf':
-        markdown = await parsePdf(file.buffer, {
-          uploadImage: this.rustfs.isEnabled()
-            ? (bytes, fileName, contentType) =>
-                this.rustfs.uploadBytes(bytes, {
-                  fileName,
-                  contentType,
-                  prefix: 'pdf-images',
-                })
-            : undefined,
-        });
-        break;
-      default:
-        throw new BadRequestException(
-          `不支持的文件格式，支持：${this.supportedList()}`,
-        );
-    }
-
+    const elapsed = Date.now() - start;
     this.logger.log(
-      `解析完成：${file.originalname}，耗时 ${Date.now() - startedAt}ms，字符数 ${markdown.length}`,
+      `解析完成：${file.originalname}，耗时 ${elapsed}ms，字符数 ${result.length}`,
     );
 
-    const trimmed = markdown.trim();
+    const trimmed = result.trim();
     if (!trimmed) {
       throw new BadRequestException(
         '解析结果为空，可能是扫描版文件或文件没有可提取的文本',
@@ -102,20 +97,5 @@ export class FileParserService {
     }
 
     return trimmed;
-  }
-
-  /** exceljs 失败时动态加载 officeparser 兜底（包比较重，只有兜底路径才加载） */
-  private async parseXlsxWithFallback(buffer: Buffer): Promise<string> {
-    try {
-      return await parseXlsx(buffer);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`exceljs 解析失败，降级 officeparser：${message}`);
-
-      const { parseOffice } = await import('officeparser');
-      const ast = await parseOffice(buffer, { fileType: 'xlsx' });
-      const { value } = await ast.to('md');
-      return value ?? '';
-    }
   }
 }

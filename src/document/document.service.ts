@@ -141,7 +141,7 @@ export class DocumentService {
   }
 
   /**
-   * 上传文件 → 解析成 Markdown → 创建草稿。
+   * 上传文件 → 解析成 Markdown → 创建草稿。请求在解析完成前不返回。
    *
    * 顺序是「解析 → 上传原文件 → 写库」：
    * - 先解析，不合格的文件不浪费对象存储；
@@ -220,6 +220,11 @@ export class DocumentService {
       actor,
     );
 
+    const previewLen = Math.min(200, parsedContent.length);
+    this.logger.log(
+      `文件解析并创建文档成功：documentId=${created.id}, title=${title}, ext=${extension}, chars=${parsedContent.length}, fileUrl=${fileUrl}`,
+    );
+
     return {
       documentId: created.id,
       title,
@@ -227,7 +232,7 @@ export class DocumentService {
       fileSize: file.size,
       fileExtension: extension,
       contentLength: parsedContent.length,
-      contentPreview: parsedContent.slice(0, 200),
+      contentPreview: parsedContent.slice(0, previewLen),
       status: DocumentStatus.Draft,
     };
   }

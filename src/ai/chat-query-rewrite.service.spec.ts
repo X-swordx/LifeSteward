@@ -593,4 +593,43 @@ describe('ChatQueryRewriteService', () => {
       ).resolves.toBe('');
     });
   });
+
+  it('gradeHits / 改写摘要保留完整多行正文且 prompt 改为正文（v20）', async () => {
+    const longContent = `  ${'甲'.repeat(200)}\n第二行 TAIL_MARKER_V20\n第三行  `;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        completion(JSON.stringify({ relevant: true, reason: 'ok' })),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const service = new ChatQueryRewriteService(
+      createConfig({ OPENAI_API_KEY: 'key' }),
+    );
+
+    await service.gradeHits('问题', [hit({ content: longContent })]);
+    await service.rewriteAfterRetrieve(
+      '问题',
+      '旧词',
+      { ok: false, reason: 'irrelevant', text: '不切题' },
+      [hit({ content: longContent })],
+    );
+
+    for (const call of fetchMock.mock.calls) {
+      const [, init] = call as [string, RequestInit];
+      const body = JSON.parse(init.body as string) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      expect(body.messages[1].content).toContain(
+        `${'甲'.repeat(200)}\n第二行 TAIL_MARKER_V20\n第三行`,
+      );
+      expect(body.messages[1].content).not.toContain('甲甲甲...');
+    }
+    const [, gradeInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const gradeBody = JSON.parse(gradeInit.body as string) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(gradeBody.messages[0].content).toContain(
+      '只根据给定标题和正文判断',
+    );
+  });
 });

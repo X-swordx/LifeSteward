@@ -35,12 +35,36 @@
 ## 阶段 E · 上线能力
 
 - [x] v19 金标评测 + Langfuse（commit f2484dd · tag learn-v19；任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)）
-- [ ] v20 MinerU 精准解析
+- [x] v20 MinerU 精准解析（commit 待提交 · tag learn-v20；任务卡：[docs/v20-mineru-parse.md](docs/v20-mineru-parse.md)）
 - [ ] v21 分类/评论/点赞/收藏/分享/版本/通知
 
 ---
 
 ## 当前任务
+
+**v20 已完成** ✅ — 任务卡：[docs/v20-mineru-parse.md](docs/v20-mineru-parse.md)（commit 待提交 · tag learn-v20）
+
+目标：接入 MinerU v4 精准解析（申请上传链接 → PUT 文件 → 轮询结果 → 下载 zip
+解包 `full.md` → 仅引用的 `images/*` 上传 RustFS 并替换 Markdown 相对路径），
+支持 14 种 MinerU 扩展名 + txt/md 本地解析、单文件 200MB；同时移除 AI 上下文 /
+grade 摘要 800 字截断与改写摘要 180 字截断，回答上下文保留完整正文，来源
+`sources[].excerpt` 仍为 200 字展示摘要；不引入新依赖、不改数据库。
+
+- [x] T1 `MineruParser`（v4 `/api/v4/file-urls/batch` 申请上传链接 → PUT 不带 Content-Type → 轮询 `/api/v4/extract-results/batch/{batchId}` → 下载 `full_zip_url` → JSZip 读 `full.md`（支持嵌套目录）→ 仅引用图片上传 RustFS `document-images` → `rewriteImageUrls` → `cleanMarkdown`；token / base / model / language / formula / table / interval / timeout 配置与默认值；200MB 校验；学习版修复参考实现顺序替换导致的二次替换缺陷，改为单次扫描 regex）
+- [x] T2 `FileParserService`（16 个扩展名：14 种 MinerU + txt/md 本地 `parsePlainText`；空文件 / 不支持格式 / 空结果 400；日志含耗时与字符数；旧 parser 文件保留不再使用）
+- [x] T3 模块 / 控制器 / env / `DocumentService`（`DocumentModule` 注册 `MineruParser`；上传 multer 限制 50MB→200MB；`.env.example` 新增 `MINERU_*` 注释块；上传成功日志移前并记录 preview，行为不变）
+- [x] T4 AI 正文不截断（`ai-chat.service.ts` `buildContext` 去掉 800 字截断、`ai-stream.service.ts` `packRetrieveResult` 去掉 800 字截断、`chat-query-rewrite.service.ts` `summarizeHits` 保留完整正文与多行；`GRADE_PROMPT` 文案改「标题和正文」；`excerpt()` 仍 200 字）
+- [x] T5 单元测试 + build / lint / test（新增 `mineru.parser.spec.ts` / `file-parser.service.spec.ts`，扩展 AI 3 个 spec；41 个文件 / 524 条全绿（v19 基线 39 / 488，+2 文件 / +36 条）；`pnpm build` 通过；`pnpm lint` 仅剩既有 5 条 `document.service.ts` `no-misused-spread` 告警）
+- [x] T6 E2E / 清理（真实基础设施：PG / Mongo / Redis / ES / Neo4j / RabbitMQ / RustFS + stub LLM 4011 / stub MinerU 4015；3100 完整 / 3101 无 MinerU token / 3102 RustFS 禁用；73/73 断言全通过：基线+启动 10 / 成功上传 20 / 错误路径 9 / 发布 ES+KG 5 / AI 不截断 19 / 清理恢复 10，0 失败；真实 E2E stdout 渲染 3 张终端截图并 push 到画布「21 · v20 E2E 实测截图」区块（`wgt_n3yw8m7w` / `wgt_4y2a57qp` / `wgt_3q9ti15b`）；清理后 PG activeUsers 3 / activeTeams 2 / teamMembers 3 / activeDocs 0 / allDocs 159 / sessions 0 / messages 0 / userRoles 4 / permissions 17 / rolePermissions 11 / roles 3 / reviews 0，Mongo 总数 163 / 活跃 1，Redis DBSIZE 0，ES `kh_chunk` / `kh_document` 0，Neo4j 0，RustFS 11 keys；3100/3101/3102/4011/4015 端口释放，临时目录已删）
+- [x] T7 文档 / PROGRESS / 画布（任务卡 §9 验收清单与 §10 实测结果、PROGRESS v20 小节、画布 v20 区块 28 元素与阶段 E 版本行 `v20 · MinerU 精准解析 ✅`、E2E 截图区块 6 文字 + 3 图片已同步；`--measure` 0 文本溢出；重拉后画布版本 243 / 元素 536；commit 待提交 · tag learn-v20）
+
+v20 规划要点：
+
+- **MinerU 只在解析层**：文件上传 → `FileParserService` 按扩展名路由（14 种 MinerU + txt/md 本地），MinerU 客户端只负责提交 / 轮询 / 解包 / 图片落 RustFS，不改变文档 CRUD / 审核 / 发布 / ES / KG 流程；
+- **图片地址安全改写**：zip 内仅上传 Markdown 实际引用的 `images/*`，`rewriteImageUrls` 用单次扫描 regex 替代顺序 `split/join`，修复参考实现把已插入 RustFS URL 中的 `document-images/fig.png` 再次替换成畸形 URL 的缺陷；
+- **失败快速返回**：未配置 token / 提交或轮询报错 / state=failed / 超时 / zip 缺 `full.md` / 空白 / 非法 zip / 含图但 RustFS 禁用全部 400 且不创建文档；
+- **AI 不截断但不增大展示摘要**：grade 摘要、非流式 `buildContext`、流式 `packRetrieveResult` 保留完整正文，来源 `excerpt` 仍是 200 字展示摘要；`GRADE_PROMPT` 明确只根据「标题和正文」判断；
+- 已知限制：一次只提交 1 个文件、不解析 `content_list.json` 等中间产物、失败不自动重试、轮询内存 sleep 重启丢失、图片上传失败无补偿删除；200MB 内存解析占用较高；取消截断后长文档 prompt 变长，后续应按 token 预算裁剪；旧本地 parser 文件保留待清理（详见任务卡 §11）。
 
 **v19 已完成** ✅ — 任务卡：[docs/v19-eval-langfuse.md](docs/v19-eval-langfuse.md)（commit f2484dd · tag learn-v19）
 

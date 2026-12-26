@@ -1386,4 +1386,21 @@ describe('AiChatService', () => {
       webSnippet: '汇率行情\nhttps://example.com/rate\n7.1',
     });
   });
+
+  it('buildContext 不截断长正文（v20）', () => {
+    const { service } = createService({});
+    const longContent = `${'甲'.repeat(900)}\nTAIL_MARKER_V20`;
+    const buildContext = (
+      service as unknown as {
+        buildContext: (hits: ChunkHit[]) => string;
+      }
+    ).buildContext.bind(service);
+
+    const context = buildContext([
+      { ...hit('x'), heading: '长章节', content: longContent },
+    ]);
+
+    expect(context).toBe(`[1] 文档-x / 长章节\n${longContent}`);
+    expect(context).not.toContain('...');
+  });
 });

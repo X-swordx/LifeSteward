@@ -2121,4 +2121,32 @@ describe('AiStreamService', () => {
       });
     });
   });
+
+  it('工具结果 context 不截断长正文（v20）', async () => {
+    const longContent = `${'甲'.repeat(900)}\nTAIL_MARKER_V20`;
+    const longHit = hit('long', longContent);
+    const { service } = createDeps({ hits: [longHit] });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call-long',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"长文档"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '完整回答 [1]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = createRes();
+
+    await service.streamChat(ask('长文档讲了什么'), user(), res);
+
+    const secondBody = requestBody(fetchMock, 1);
+    const toolMessage = secondBody.messages.find((m) => m.role === 'tool');
+    const payload = JSON.parse(toolMessage!.content as string) as {
+      context: string;
+    };
+    expect(payload.context).toBe(`[1] 文档-long\n${longContent}`);
+    expect(payload.context).not.toContain('...');
+  });
 });
