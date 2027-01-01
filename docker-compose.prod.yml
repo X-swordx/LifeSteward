@@ -1,0 +1,242 @@
+# 生产部署（绿联 NAS / 任意 ARM64 或 x86 Linux Docker 主机）
+#
+# 首次部署：
+#   cp .env.prod.example .env.prod   # 修改密码、域名、AI Key
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml --profile caddy up -d --build
+#
+# 日常更新（NAS 上）：
+#   bash deploy/update.sh --caddy
+#
+# 数据持久化目录：./data/*（不提交 Git）
+
+name: lifesteward
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: lifesteward_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}
+      POSTGRES_DB: ${POSTGRES_DB:-knowledge_hub}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      # 仅在数据目录为空时执行建表与初始账号
+      - ./backend/init-scripts/postgresql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-knowledge_hub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [lifesteward]
+
+  mongodb:
+    image: mongo:7-jammy
+    container_name: lifesteward_mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-mongo_user}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-mongo_pass123}
+      MONGO_INITDB_DATABASE: knowledge_hub
+    volumes:
+      - ./data/mongo:/data/db
+      - ./backend/init-scripts/mongodb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')", "-u", "${MONGO_ROOT_USER:-mongo_user}", "-p", "${MONGO_ROOT_PASSWORD:-mongo_pass123}", "--authenticationDatabase", "admin"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks: [lifesteward]
+
+  redis:
+    image: redis:7-alpine
+    container_name: lifesteward_redis
+    restart: unless-stopped
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [lifesteward]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: lifesteward_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-lifesteward}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-change-me-rabbitmq}
+    volumes:
+      - ./data/rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks: [lifesteward]
+
+  es:
+    build: ./backend/elasticsearch
+    container_name: lifesteward_elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./data/es:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    networks: [lifesteward]
+
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: lifesteward_neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-12345678}
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL:-256m}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-512m}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-512m}
+    volumes:
+      - ./data/neo4j/data:/data
+      - ./data/neo4j/logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u ${NEO4J_USER:-neo4j} -p ${NEO4J_PASSWORD:-12345678} 'RETURN 1' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks: [lifesteward]
+
+  rustfs:
+    image: rustfs/rustfs:1.0.5
+    container_name: lifesteward_rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
+      RUSTFS_CORS_ALLOWED_ORIGINS: "*"
+      RUSTFS_UNSAFE_BYPASS_DISK_CHECK: "true"
+    volumes:
+      - ./data/rustfs0:/data/rustfs0
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:9000/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+    networks: [lifesteward]
+
+  backend:
+    build: ./backend
+    container_name: lifesteward_backend
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      PORT: 3000
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      MONGO_URI: mongodb://${MONGO_ROOT_USER:-mongo_user}:${MONGO_ROOT_PASSWORD:-mongo_pass123}@mongodb:27017/knowledge_hub?authSource=admin
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      RABBITMQ_ENABLED: "true"
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-lifesteward}:${RABBITMQ_PASSWORD:-change-me-rabbitmq}@rabbitmq:5672
+      ELASTICSEARCH_ENABLED: "true"
+      ELASTICSEARCH_NODE: http://es:9200
+      NEO4J_ENABLED: "true"
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-12345678}
+      RUSTFS_ENABLED: "true"
+      RUSTFS_ENDPOINT: http://rustfs:9000
+      RUSTFS_PUBLIC_URL: ${RUSTFS_PUBLIC_URL:-https://${DOMAIN}/rustfs}
+      RUSTFS_BUCKET: ${RUSTFS_BUCKET:-knowledge-hub}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://${DOMAIN}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      es:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [lifesteward]
+
+  web:
+    build: ./frontend
+    container_name: lifesteward_web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # 直接访问 / 给已有反向代理使用；使用内置 Caddy 时也可保留
+      - "${WEB_PORT:-8080}:80"
+    expose:
+      - "80"
+    networks: [lifesteward]
+
+  # 内置 HTTPS 入口（Let's Encrypt）。仅在使用 --profile caddy 时启动。
+  # 如已有反向代理（Nginx Proxy Manager 等），不要启用，直接指向 http://NAS_IP:8080。
+  caddy:
+    image: caddy:2-alpine
+    container_name: lifesteward_caddy
+    restart: unless-stopped
+    profiles: ["caddy"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    depends_on:
+      - web
+    networks: [lifesteward]
+
+networks:
+  lifesteward:
+    driver: bridge

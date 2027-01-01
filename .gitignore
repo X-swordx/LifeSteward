@@ -1,1 +1,3 @@
 /.canvasagents/
+/data/
+/.env.prod
