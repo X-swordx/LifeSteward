@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertSafeHttpUrl,
+  isBlockedResolvedAddress,
   isPrivateIpAddress,
 } from './safe-http.client.js';
 
@@ -37,5 +38,14 @@ describe('safe-http client URL 校验', () => {
     expect(isPrivateIpAddress('fd00::1')).toBe(true);
     expect(isPrivateIpAddress('fe80::1')).toBe(true);
     expect(isPrivateIpAddress('2408:8207::1')).toBe(false);
+    expect(isPrivateIpAddress('198.18.0.11')).toBe(true);
+  });
+
+  it('域名解析到 TUN 代理 fake-IP 段时放行，字面 IP 仍拦截', () => {
+    expect(isBlockedResolvedAddress('198.18.0.11')).toBe(false);
+    expect(isBlockedResolvedAddress('198.19.255.1')).toBe(false);
+    expect(isBlockedResolvedAddress('10.0.0.8')).toBe(true);
+    expect(isBlockedResolvedAddress('127.0.0.1')).toBe(true);
+    expect(() => assertSafeHttpUrl('http://198.18.0.11/')).toThrow('内网');
   });
 });

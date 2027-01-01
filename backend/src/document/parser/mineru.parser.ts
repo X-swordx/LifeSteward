@@ -13,6 +13,8 @@ export interface MineruParseInput {
 
 /** MinerU 精准解析单文件上限（文档：200MB） */
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
+/** 单次批量图片 OCR 上限，避免一次链接解析创建过多任务 */
+const MAX_OCR_BATCH_FILES = 50;
 
 const IMAGE_CONTENT_TYPES: Record<string, string> = {
   png: 'image/png',
@@ -36,6 +38,7 @@ interface BatchCreated {
 }
 
 interface ExtractItem {
+  data_id?: string;
   file_name?: string;
   state?: string;
   full_zip_url?: string;
@@ -78,14 +81,93 @@ export class MineruParser {
     return this.markdownFromZip(zipBytes);
   }
 
+  isEnabled(): boolean {
+    return Boolean(this.config.get<string>('MINERU_API_TOKEN')?.trim());
+  }
+
+  /**
+   * 批量 OCR 图片，按输入顺序返回每张图片识别出的文本。
+   * 返回内容已去掉图片引用、不依赖 RustFS；单张失败返回空串，批次级错误直接抛出。
+   */
+  async ocrImages(files: MineruParseInput[]): Promise<string[]> {
+    if (files.length === 0) return [];
+    if (files.length > MAX_OCR_BATCH_FILES) {
+      throw new BadRequestException(
+        `MinerU 单次最多解析 ${MAX_OCR_BATCH_FILES} 张图片`,
+      );
+    }
+    for (const file of files) {
+      if (file.buffer.length > MAX_FILE_BYTES) {
+        throw new BadRequestException('文件超过 MinerU 限制（200MB）');
+      }
+    }
+
+    const items = await this.submitBatch(files, true);
+    const texts: string[] = [];
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index]!;
+      const item = items[index];
+      if (!item || item.state !== 'done' || !item.full_zip_url) {
+        const reason =
+          item?.state === 'failed'
+            ? item.err_msg || '未知错误'
+            : '未返回结果压缩包';
+        this.logger.warn(
+          `MinerU 图片 OCR 未完成: name=${file.originalname}, reason=${reason}`,
+        );
+        texts.push('');
+        continue;
+      }
+      try {
+        const zipBytes = await this.downloadZip(item.full_zip_url);
+        texts.push(await this.textFromZip(zipBytes));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `MinerU 图片 OCR 结果处理失败: name=${file.originalname}, ${message}`,
+        );
+        texts.push('');
+      }
+    }
+    return texts;
+  }
+
   private async submitAndWait(file: MineruParseInput): Promise<string> {
+    const items = await this.submitBatch([file], false);
+    const item = items[0];
+    if (item?.state === 'done') {
+      if (!item.full_zip_url) {
+        throw new BadRequestException('MinerU 解析完成但未返回结果压缩包');
+      }
+      return item.full_zip_url;
+    }
+    if (item?.state === 'failed') {
+      throw new BadRequestException(
+        `MinerU 解析失败: ${item.err_msg || '未知错误'}`,
+      );
+    }
+    throw new BadRequestException('MinerU 解析未返回结果');
+  }
+
+  private async submitBatch(
+    files: MineruParseInput[],
+    forceOcr: boolean,
+  ): Promise<ExtractItem[]> {
     const token = this.token();
     const base = this.baseUrl();
-    const fileName =
-      path.posix.basename(file.originalname) ||
-      `file.${getExtension(file.originalname)}`;
-    const extension = getExtension(fileName);
-    const dataId = randomUUID();
+    const usedNames = new Set<string>();
+    const prepared = files.map((file) => {
+      const baseName =
+        path.posix.basename(file.originalname) ||
+        `file.${getExtension(file.originalname) || 'bin'}`;
+      const fileName = uniqueFileName(baseName, usedNames);
+      return {
+        file,
+        fileName,
+        extension: getExtension(fileName),
+        dataId: randomUUID(),
+      };
+    });
 
     const created = await this.requestJson<BatchCreated>(
       `${base}/api/v4/file-urls/batch`,
@@ -96,13 +178,11 @@ export class MineruParser {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          files: [
-            {
-              name: fileName,
-              data_id: dataId,
-              is_ocr: isImageExtension(extension),
-            },
-          ],
+          files: prepared.map((item) => ({
+            name: item.fileName,
+            data_id: item.dataId,
+            is_ocr: forceOcr || isImageExtension(item.extension),
+          })),
           model_version: this.config.get<string>('MINERU_MODEL_VERSION', 'vlm'),
           enable_formula: this.boolConfig('MINERU_ENABLE_FORMULA', true),
           enable_table: this.boolConfig('MINERU_ENABLE_TABLE', true),
@@ -112,13 +192,23 @@ export class MineruParser {
     );
 
     const batchId = created.batch_id;
-    const uploadUrl = created.file_urls?.[0];
-    if (!batchId || !uploadUrl) {
+    const uploadUrls = created.file_urls ?? [];
+    if (
+      !batchId ||
+      uploadUrls.length < prepared.length ||
+      uploadUrls.some((url) => !url)
+    ) {
       throw new BadRequestException('MinerU 未返回上传链接');
     }
 
-    this.logger.log(`MinerU 已申请上传: batch=${batchId}, name=${fileName}`);
-    await this.uploadFile(uploadUrl, file.buffer);
+    this.logger.log(
+      `MinerU 已申请上传: batch=${batchId}, count=${prepared.length}`,
+    );
+    await Promise.all(
+      prepared.map((item, index) =>
+        this.uploadFile(uploadUrls[index]!, item.file.buffer),
+      ),
+    );
 
     const interval = this.numberConfig('MINERU_POLL_INTERVAL_MS', 3000);
     const timeout = this.numberConfig('MINERU_POLL_TIMEOUT_MS', 600_000);
@@ -126,44 +216,55 @@ export class MineruParser {
     let lastState = '';
 
     while (Date.now() < deadline) {
-      let items: ExtractItem[] = [];
+      let rawItems: ExtractItem[] = [];
       try {
         const result = await this.requestJson<BatchResult>(
           `${base}/api/v4/extract-results/batch/${batchId}`,
           { headers: { Authorization: `Bearer ${token}` } },
         );
-        items = result.extract_result ?? [];
+        rawItems = result.extract_result ?? [];
       } catch (err) {
         if (err instanceof BadRequestException) throw err;
         const message = err instanceof Error ? err.message : String(err);
         this.logger.warn(`MinerU 轮询失败，稍后重试: ${message}`);
       }
 
-      const item = items[0];
-      const state = item?.state ?? 'waiting';
-      if (state !== lastState) {
-        const progress = item?.extract_progress;
-        const pages =
-          progress?.total_pages != null
-            ? ` ${progress.extracted_pages ?? 0}/${progress.total_pages}`
-            : '';
-        this.logger.log(
-          `MinerU 解析状态: batch=${batchId}, state=${state}${pages}`,
-        );
-        lastState = state;
+      const items = prepared.map((item, index) => {
+        const byDataId = rawItems.find((raw) => raw.data_id === item.dataId);
+        if (byDataId) return byDataId;
+        const byName = rawItems.find((raw) => raw.file_name === item.fileName);
+        if (byName) return byName;
+        return rawItems[index];
+      });
+
+      if (prepared.length === 1) {
+        const item = items[0];
+        const state = item?.state ?? 'waiting';
+        if (state !== lastState) {
+          const progress = item?.extract_progress;
+          const pages =
+            progress?.total_pages != null
+              ? ` ${progress.extracted_pages ?? 0}/${progress.total_pages}`
+              : '';
+          this.logger.log(
+            `MinerU 解析状态: batch=${batchId}, state=${state}${pages}`,
+          );
+          lastState = state;
+        }
+      } else {
+        const stateKey = items.map((item) => item?.state ?? 'waiting').join(',');
+        if (stateKey !== lastState) {
+          this.logger.log(
+            `MinerU 批量解析状态: batch=${batchId}, states=${stateKey}`,
+          );
+          lastState = stateKey;
+        }
       }
 
-      if (item?.state === 'done') {
-        if (!item.full_zip_url) {
-          throw new BadRequestException('MinerU 解析完成但未返回结果压缩包');
-        }
-        return item.full_zip_url;
-      }
-      if (item?.state === 'failed') {
-        throw new BadRequestException(
-          `MinerU 解析失败: ${item.err_msg || '未知错误'}`,
-        );
-      }
+      const allSettled = items.every(
+        (item) => item?.state === 'done' || item?.state === 'failed',
+      );
+      if (allSettled) return items;
 
       await sleep(interval);
     }
@@ -205,7 +306,9 @@ export class MineruParser {
     return bytes;
   }
 
-  private async markdownFromZip(zipBytes: Buffer): Promise<string> {
+  private async readFullMarkdown(
+    zipBytes: Buffer,
+  ): Promise<{ zip: JSZip; markdown: string; mdEntryName: string }> {
     const zip = await JSZip.loadAsync(zipBytes);
     const mdEntry = Object.values(zip.files).find(
       (entry) => !entry.dir && /(^|\/)full\.md$/i.test(entry.name),
@@ -213,11 +316,24 @@ export class MineruParser {
     if (!mdEntry) {
       throw new BadRequestException('MinerU 结果中没有 full.md');
     }
+    return {
+      zip,
+      markdown: await mdEntry.async('string'),
+      mdEntryName: mdEntry.name,
+    };
+  }
 
-    const markdown = await mdEntry.async('string');
+  /** 仅取 OCR 文本（图片笔记 / 图片链接）：去掉图片引用，不上传 RustFS */
+  private async textFromZip(zipBytes: Buffer): Promise<string> {
+    const { markdown } = await this.readFullMarkdown(zipBytes);
+    return cleanMarkdown(stripMarkdownImages(markdown));
+  }
+
+  private async markdownFromZip(zipBytes: Buffer): Promise<string> {
+    const { zip, markdown, mdEntryName } = await this.readFullMarkdown(zipBytes);
     const imageEntries = Object.values(zip.files).filter((entry) => {
       if (!isZipImage(entry.name, entry.dir)) return false;
-      const rel = relativeImagePath(mdEntry.name, entry.name);
+      const rel = relativeImagePath(mdEntryName, entry.name);
       return markdown.includes(rel) || markdown.includes(`./${rel}`);
     });
 
@@ -233,7 +349,7 @@ export class MineruParser {
 
     const urlByPath = new Map<string, string>();
     for (const entry of imageEntries) {
-      const rel = relativeImagePath(mdEntry.name, entry.name);
+      const rel = relativeImagePath(mdEntryName, entry.name);
       const bytes = await entry.async('nodebuffer');
       const ext = getExtension(entry.name);
       const url = await this.rustfs.uploadBytes(bytes, {
@@ -296,6 +412,32 @@ export class MineruParser {
     if (typeof raw === 'boolean') return raw;
     return raw.toLowerCase() !== 'false';
   }
+}
+
+function uniqueFileName(original: string, used: Set<string>): string {
+  let name = original;
+  if (used.has(name)) {
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    let seq = 2;
+    do {
+      name = `${stem}-${seq}${ext}`;
+      seq += 1;
+    } while (used.has(name));
+  }
+  used.add(name);
+  return name;
+}
+
+/** 去掉 Markdown / HTML 图片引用，只保留 OCR 识别出的文字 */
+export function stripMarkdownImages(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/!\[[^\]]*\]\[[^\]]*\]/g, '')
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n');
 }
 
 function isImageExtension(extension: string): boolean {

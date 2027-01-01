@@ -185,14 +185,15 @@ export function extractElementInnerHtml(
   const tagPattern = new RegExp(`<(/?)${tagName}\\b[^>]*>`, 'gi');
   tagPattern.lastIndex = start;
   let depth = 1;
-  for (const match of html.slice(start).matchAll(tagPattern)) {
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(html)) !== null) {
     const isClose = match[1] === '/';
     if (!isClose) {
       depth += 1;
     } else {
       depth -= 1;
       if (depth === 0) {
-        return html.slice(start, start + match.index!);
+        return html.slice(start, match.index);
       }
     }
   }

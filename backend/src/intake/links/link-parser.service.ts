@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import {
+  MineruParser,
+  type MineruParseInput,
+} from '../../document/parser/mineru.parser.js';
 import type {
   IntakeLinkKind,
   IntakeLinkPlatform,
@@ -23,6 +27,19 @@ import {
 import { SafeHttpClient } from './safe-http.client.js';
 
 export const MAX_LINK_CONTENT_CHARS = 60_000;
+/** 小红书图文笔记最多解析的图片数（平台单篇上限 18 张） */
+const MAX_XHS_OCR_IMAGES = 18;
+/** 单张链接图片下载大小上限 */
+const MAX_LINK_IMAGE_BYTES = 15 * 1024 * 1024;
+const IMAGE_EXT_BY_MIME: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+  'image/jp2': 'jp2',
+};
 
 export interface ParsedLink {
   url: string;
@@ -121,6 +138,99 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function normalizeImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  if (value.startsWith('//')) return `https:${value}`;
+  if (value.startsWith('http://')) {
+    try {
+      if (new URL(value).hostname.toLowerCase().endsWith('xhscdn.com')) {
+        return `https://${value.slice('http://'.length)}`;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return /^https?:\/\//i.test(value) ? value : undefined;
+}
+
+/** 从小红书笔记 imageList 收集图片地址：详情图优先，按顺序去重 */
+function collectXhsImageUrls(note: Record<string, unknown>): string[] {
+  const imageList = Array.isArray(note.imageList) ? note.imageList : [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of imageList) {
+    if (!isRecord(entry)) continue;
+    const infoList = Array.isArray(entry.infoList)
+      ? entry.infoList.filter(isRecord)
+      : [];
+    const h5Detail = infoList.find((info) => info.imageScene === 'H5_DTL');
+    const h5Preview = infoList.find((info) => info.imageScene === 'H5_PRV');
+    const candidates = [
+      h5Detail?.url,
+      entry.url,
+      h5Preview?.url,
+      entry.urlDefault,
+      entry.urlPre,
+      infoList[0]?.url,
+    ];
+    let picked: string | undefined;
+    for (const candidate of candidates) {
+      const normalized = normalizeImageUrl(candidate);
+      if (normalized) {
+        picked = normalized;
+        break;
+      }
+    }
+    if (picked && !seen.has(picked)) {
+      seen.add(picked);
+      urls.push(picked);
+    }
+  }
+  return urls;
+}
+
+function imageFileName(
+  index: number,
+  contentType: string,
+  url: string,
+): string {
+  const mime = contentType.toLowerCase().split(';')[0]?.trim() ?? '';
+  let extension = IMAGE_EXT_BY_MIME[mime];
+  if (!extension) {
+    try {
+      const match = /\.([a-z0-9]{2,5})$/i.exec(new URL(url).pathname);
+      const candidate = match?.[1]?.toLowerCase();
+      if (candidate === 'jpeg') {
+        extension = 'jpg';
+      } else if (candidate && Object.values(IMAGE_EXT_BY_MIME).includes(candidate)) {
+        extension = candidate;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return `image-${String(index + 1).padStart(2, '0')}.${extension ?? 'jpg'}`;
+}
+
+function imageTitleFromUrl(rawUrl: string): string {
+  try {
+    const segment = new URL(rawUrl).pathname.split('/').filter(Boolean).pop() ?? '';
+    const decoded = decodeURIComponent(segment).replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+    if (decoded) return decoded.slice(0, 80);
+  } catch {
+    /* ignore */
+  }
+  return '图片内容';
+}
+
+function demoteMarkdownHeadings(text: string, levels = 2): string {
+  return text.replace(/^(#{1,6})\s+/gm, (_full, hashes: string) => {
+    return `${'#'.repeat(Math.min(6, hashes.length + levels))} `;
+  });
+}
+
 /** 按 class 名查找第一个元素并返回其内部 HTML（支持同名标签嵌套） */
 function extractClassInnerHtml(
   html: string,
@@ -138,19 +248,454 @@ function extractClassInnerHtml(
     const tagPattern = new RegExp(`<(/?)${tagName}\\b[^>]*>`, 'gi');
     tagPattern.lastIndex = start;
     let depth = 1;
-    for (const match of html.slice(start).matchAll(tagPattern)) {
+    let match: RegExpExecArray | null;
+    while ((match = tagPattern.exec(html)) !== null) {
       if (match[1] !== '/') {
         depth += 1;
       } else {
         depth -= 1;
         if (depth === 0) {
-          return html.slice(start, start + match.index!);
+          return html.slice(start, match.index);
         }
       }
     }
     return html.slice(start);
   }
   return '';
+}
+
+/** 跳过 JS 字符串字面量，返回结束引号后的位置；不合法时返回 -1 */
+function skipJsStringLiteral(source: string, quoteIndex: number): number {
+  const quote = source[quoteIndex];
+  if (quote !== '"' && quote !== "'" && quote !== '`') return -1;
+  let i = quoteIndex + 1;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === '\\') {
+      i += 2;
+      continue;
+    }
+    if (char === quote) return i + 1;
+    if (quote === '`' && char === '$' && source[i + 1] === '{') return -1;
+    i += 1;
+  }
+  return -1;
+}
+
+/** 读取 JS 字符串字面量的解码值（支持常见转义与 \uXXXX） */
+function readJsStringLiteral(
+  source: string,
+  quoteIndex: number,
+): { value: string; end: number } | null {
+  const quote = source[quoteIndex];
+  if (quote !== '"' && quote !== "'" && quote !== '`') return null;
+  let value = '';
+  let i = quoteIndex + 1;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === '\\') {
+      const escaped = source[i + 1];
+      if (escaped === undefined) return null;
+      i += 2;
+      switch (escaped) {
+        case 'n':
+          value += '\n';
+          break;
+        case 'r':
+          value += '\r';
+          break;
+        case 't':
+          value += '\t';
+          break;
+        case 'b':
+          value += '\b';
+          break;
+        case 'f':
+          value += '\f';
+          break;
+        case 'v':
+          value += '\v';
+          break;
+        case '0':
+          value += '\0';
+          break;
+        case '\n':
+          break;
+        case '\r':
+          if (source[i] === '\n') i += 1;
+          break;
+        case 'x': {
+          const hex = source.slice(i, i + 2);
+          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+            value += String.fromCharCode(Number.parseInt(hex, 16));
+            i += 2;
+          } else {
+            value += 'x';
+          }
+          break;
+        }
+        case 'u': {
+          if (source[i] === '{') {
+            const close = source.indexOf('}', i + 1);
+            const hex = close > i ? source.slice(i + 1, close) : '';
+            if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+              value += String.fromCodePoint(Number.parseInt(hex, 16));
+              i = close + 1;
+            } else {
+              value += 'u';
+            }
+          } else {
+            const hex = source.slice(i, i + 4);
+            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+              value += String.fromCharCode(Number.parseInt(hex, 16));
+              i += 4;
+            } else {
+              value += 'u';
+            }
+          }
+          break;
+        }
+        default:
+          value += escaped;
+          break;
+      }
+      continue;
+    }
+    if (char === quote) {
+      return { value, end: i + 1 };
+    }
+    if (quote === '`' && char === '$' && source[i + 1] === '{') {
+      return null;
+    }
+    value += char;
+    i += 1;
+  }
+  return null;
+}
+
+/** 找到成对括号，跳过字符串与注释 */
+function findMatchingDelimiter(
+  source: string,
+  openIndex: number,
+  open: string,
+  close: string,
+): number {
+  let depth = 0;
+  let i = openIndex;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === '"' || char === "'" || char === '`') {
+      const end = skipJsStringLiteral(source, i);
+      if (end > i) {
+        i = end;
+        continue;
+      }
+    }
+    if (char === '/' && source[i + 1] === '/') {
+      const nextLine = source.indexOf('\n', i + 2);
+      i = nextLine < 0 ? source.length : nextLine + 1;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '*') {
+      const endComment = source.indexOf('*/', i + 2);
+      i = endComment < 0 ? source.length : endComment + 2;
+      continue;
+    }
+    if (char === open) {
+      depth += 1;
+    } else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/** 按顶层分隔符切分（跳过字符串与括号内部） */
+function splitTopLevel(source: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === '"' || char === "'" || char === '`') {
+      const end = skipJsStringLiteral(source, i);
+      if (end > i) {
+        i = end;
+        continue;
+      }
+    }
+    if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (char === delimiter && depth === 0) {
+      parts.push(source.slice(start, i));
+      start = i + 1;
+    }
+    i += 1;
+  }
+  parts.push(source.slice(start));
+  return parts;
+}
+
+function resolveNuxtArgLiteral(raw: string): string {
+  const value = raw.trim();
+  if (!value) return '';
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith('`')) {
+    return readJsStringLiteral(value, 0)?.value ?? '';
+  }
+  return '';
+}
+
+/** Nuxt 压缩状态：解析函数参数与实参的简单字符串映射，用于还原 title 等变量 */
+function buildNuxtArgResolver(script: string): ((name: string) => string) | null {
+  const header = /__NUXT__\s*=\s*\(?\s*function\s*\(([^)]*)\)\s*\{/.exec(script);
+  if (!header) return null;
+  const paramNames = (header[1] ?? '')
+    .split(',')
+    .map((item) => item.trim().replace(/^\.\.\./, ''))
+    .filter((item) => /^[A-Za-z_$][\w$]*$/.test(item));
+  if (paramNames.length === 0) return null;
+  const bodyOpen = (header.index ?? 0) + header[0].length - 1;
+  const bodyEnd = findMatchingDelimiter(script, bodyOpen, '{', '}');
+  if (bodyEnd < 0) return null;
+  let cursor = bodyEnd + 1;
+  while (cursor < script.length && /\s/.test(script[cursor]!)) cursor += 1;
+  if (script[cursor] !== '(') return null;
+  const argsEnd = findMatchingDelimiter(script, cursor, '(', ')');
+  if (argsEnd < 0) return null;
+  const args = splitTopLevel(script.slice(cursor + 1, argsEnd), ',');
+  const values = new Map<string, string>();
+  paramNames.forEach((name, index) => {
+    values.set(name, resolveNuxtArgLiteral(args[index] ?? ''));
+  });
+  return (name) => values.get(name) ?? '';
+}
+
+function skipWhitespace(source: string, start: number): number {
+  let i = start;
+  while (i < source.length && /\s/.test(source[i]!)) i += 1;
+  return i;
+}
+
+function readJsFieldValueAt(
+  source: string,
+  start: number,
+  resolveIdentifier?: (name: string) => string,
+): string | null {
+  const index = skipWhitespace(source, start);
+  const char = source[index];
+  if (char === '"' || char === "'" || char === '`') {
+    return readJsStringLiteral(source, index)?.value ?? null;
+  }
+  if (resolveIdentifier) {
+    const ident = /^[A-Za-z_$][\w$]*/.exec(source.slice(index, index + 64));
+    if (ident) {
+      const value = resolveIdentifier(ident[0]);
+      if (value.trim()) return value;
+    }
+  }
+  return null;
+}
+
+/** 从 JS/JSON 文本中读取指定字段的字符串字面量或变量值（跳过字符串内容） */
+function extractJsFieldValues(
+  source: string,
+  fieldName: string,
+  resolveIdentifier?: (name: string) => string,
+): string[] {
+  const values: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === '"' || char === "'" || char === '`') {
+      const end = skipJsStringLiteral(source, i);
+      if (end < 0) {
+        i += 1;
+        continue;
+      }
+      if (end - i <= fieldName.length + 2) {
+        const key = readJsStringLiteral(source, i);
+        if (key?.value === fieldName) {
+          const cursor = skipWhitespace(source, end);
+          if (source[cursor] === ':' || source[cursor] === '=') {
+            const value = readJsFieldValueAt(source, cursor + 1, resolveIdentifier);
+            if (value?.trim()) values.push(value);
+          }
+        }
+      }
+      i = end;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(char)) {
+      const start = i;
+      i += 1;
+      while (i < source.length && /[\w$]/.test(source[i]!)) i += 1;
+      if (source.slice(start, i) === fieldName) {
+        const cursor = skipWhitespace(source, i);
+        if (source[cursor] === ':' || source[cursor] === '=') {
+          const value = readJsFieldValueAt(source, cursor + 1, resolveIdentifier);
+          if (value?.trim()) values.push(value);
+        }
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return values;
+}
+
+interface JuejinSsrFields {
+  title?: string;
+  author?: string;
+  coverUrl?: string;
+  bodyCandidates: string[];
+}
+
+function cleanJuejinTitle(raw: string): string {
+  return decodeHtmlEntities(raw)
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[-_|–—]\s*掘金\s*$/i, '')
+    .trim();
+}
+
+function juejinRawToMarkdown(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return /<[a-z][\s\S]*>/i.test(trimmed) ? htmlToMarkdown(trimmed) : trimmed;
+}
+
+/** 解析掘金 Nuxt SSR 状态（window.__NUXT__ 压缩函数或普通 JSON） */
+function extractNuxtPackedFields(script: string): JuejinSsrFields {
+  const resolve = buildNuxtArgResolver(script) ?? (() => '');
+  const fields: JuejinSsrFields = { bodyCandidates: [] };
+  const infoKey = /(?:^|[{,;\s])["']?article_info["']?\s*:\s*\{/.exec(script);
+  let infoBlock = '';
+  if (infoKey) {
+    const openIndex = (infoKey.index ?? 0) + infoKey[0].length - 1;
+    const closeIndex = findMatchingDelimiter(script, openIndex, '{', '}');
+    if (closeIndex > openIndex) infoBlock = script.slice(openIndex, closeIndex + 1);
+  }
+
+  const title = extractJsFieldValues(infoBlock || script, 'title', resolve)[0];
+  if (title) fields.title = cleanJuejinTitle(title);
+
+  const scopes = infoBlock ? [infoBlock, script] : [script];
+  for (const scope of scopes) {
+    const author = [
+      ...extractJsFieldValues(scope, 'user_name', resolve),
+      ...extractJsFieldValues(scope, 'username', resolve),
+    ].find((value) => value.trim());
+    if (author) {
+      fields.author = author.trim();
+      break;
+    }
+  }
+
+  const cover = extractJsFieldValues(infoBlock || script, 'cover_image', resolve).find(
+    (value) => value.trim(),
+  );
+  if (cover) fields.coverUrl = cover.trim();
+
+  for (const fieldName of ['web_html_content', 'mark_content', 'article_content']) {
+    for (const value of extractJsFieldValues(script, fieldName, resolve)) {
+      if (value.trim()) fields.bodyCandidates.push(juejinRawToMarkdown(value));
+    }
+  }
+  return fields;
+}
+
+function extractJuejinJsonLd(html: string): JuejinSsrFields {
+  const result: JuejinSsrFields = { bodyCandidates: [] };
+  for (const match of html.matchAll(
+    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    try {
+      const parsed: unknown = JSON.parse(match[1]!.trim());
+      const items = Array.isArray(parsed)
+        ? parsed
+        : isRecord(parsed) && Array.isArray(parsed['@graph'])
+          ? parsed['@graph']
+          : [parsed];
+      for (const item of items) {
+        if (!isRecord(item)) continue;
+        const rawType = item['@type'];
+        const type =
+          typeof rawType === 'string'
+            ? rawType
+            : Array.isArray(rawType)
+              ? rawType.filter((value): value is string => typeof value === 'string').join(' ')
+              : '';
+        if (!/Article|BlogPosting|NewsArticle/i.test(type)) continue;
+        const title = firstString(item.headline, item.name);
+        if (title && !result.title) result.title = cleanJuejinTitle(title);
+        const author = isRecord(item.author)
+          ? firstString(item.author.name, item.author['@id'])
+          : typeof item.author === 'string'
+            ? item.author
+            : undefined;
+        if (author && !result.author) result.author = author;
+        if (!result.coverUrl) {
+          const image = item.image;
+          if (typeof image === 'string') result.coverUrl = image;
+          else if (Array.isArray(image)) result.coverUrl = firstString(image[0]);
+          else if (isRecord(image)) result.coverUrl = firstString(image.url, image.contentUrl);
+        }
+        const body = firstString(item.articleBody, item.text);
+        if (body) result.bodyCandidates.push(juejinRawToMarkdown(body));
+      }
+    } catch {
+      /* ignore malformed JSON-LD */
+    }
+  }
+  return result;
+}
+
+function applyJuejinStateObject(state: unknown, target: JuejinSsrFields): void {
+  const article = findBestObject(state, (record) => {
+    let score = 0;
+    if (typeof record.title === 'string' && record.title) score += 2;
+    if (typeof record.article_content === 'string' && record.article_content) score += 3;
+    if (typeof record.mark_content === 'string' && record.mark_content) score += 2;
+    if (typeof record.web_html_content === 'string' && record.web_html_content) score += 3;
+    if (isRecord(record.user_info)) score += 1;
+    if (typeof record.article_id === 'string') score += 1;
+    return score;
+  });
+  if (!article) return;
+
+  const info = isRecord(article.article_info) ? article.article_info : article;
+  const title = firstString(info.title, article.title);
+  if (title && !target.title) target.title = cleanJuejinTitle(title);
+  const user = isRecord(info.user_info)
+    ? info.user_info
+    : isRecord(article.user_info)
+      ? article.user_info
+      : undefined;
+  const author = firstString(
+    user?.user_name,
+    user?.username,
+    user?.name,
+    isRecord(article.author) ? article.author.name : undefined,
+  );
+  if (author && !target.author) target.author = author;
+  for (const raw of [
+    info.article_content,
+    article.article_content,
+    info.mark_content,
+    article.mark_content,
+    info.web_html_content,
+    article.web_html_content,
+  ]) {
+    if (typeof raw === 'string' && raw.trim()) {
+      target.bodyCandidates.push(juejinRawToMarkdown(raw));
+    }
+  }
+  const cover = firstString(info.cover_image, article.cover_image);
+  if (cover && !target.coverUrl) target.coverUrl = cover;
 }
 
 /**
@@ -192,6 +737,7 @@ export class LinkParserService {
   constructor(
     private readonly http: SafeHttpClient,
     private readonly asr: AsrService,
+    private readonly mineru: MineruParser,
   ) {}
 
   /** 识别并解析一个链接；任何失败都收敛为 status=failed，不抛异常 */
@@ -307,8 +853,42 @@ export class LinkParserService {
     };
   }
 
+  /** 直接指向图片的链接：下载图片并 OCR，返回识别文字 */
+  private async extractImageLink(
+    finalUrl: string,
+    contentType: string,
+    buffer: Buffer,
+  ): Promise<PlatformExtraction> {
+    if (!buffer.length) {
+      throw new Error('图片内容为空');
+    }
+    if (!this.mineru.isEnabled()) {
+      throw new Error('未配置图片解析服务（MINERU_API_TOKEN），无法解析图片链接');
+    }
+    const texts = await this.mineru.ocrImages([
+      {
+        originalname: imageFileName(0, contentType, finalUrl),
+        buffer,
+      },
+    ]);
+    const body = texts[0]?.trim() ?? '';
+    if (!body) {
+      throw new Error('未能识别图片中的文字内容');
+    }
+    return {
+      finalUrl,
+      title: imageTitleFromUrl(finalUrl),
+      contentKind: 'article',
+      body,
+      transcriptSource: 'description',
+    };
+  }
+
   private async extractGenericWeb(url: string): Promise<PlatformExtraction> {
     const page = await this.http.fetchText(url);
+    if (page.contentType.toLowerCase().startsWith('image/')) {
+      return this.extractImageLink(page.finalUrl, page.contentType, page.buffer);
+    }
     const html = page.text;
     const title = extractHtmlTitle(html);
     const author = extractMeta(html, 'author') || extractMeta(html, 'og:site_name') || undefined;
@@ -774,132 +1354,98 @@ export class LinkParserService {
       maxBytes: 8 * 1024 * 1024,
     });
     const html = page.text;
-    let title = extractHtmlTitle(html);
-    let author = extractMeta(html, 'author') || undefined;
-    let coverUrl = extractMeta(html, 'og:image') || undefined;
-    let body = '';
+    const fields: JuejinSsrFields = { bodyCandidates: [] };
 
-    // 1. 页面内嵌 SSR 状态（article_content / mark_content）
-    const stateRaw = extractAssignedObject(html, '__INITIAL_STATE__');
-    if (stateRaw) {
+    // 1. 先抓齐页面内嵌的文章内容与元信息：
+    //    JSON-LD、旧版 __INITIAL_STATE__、Nuxt __NUXT__ 状态。
+    const jsonLd = extractJuejinJsonLd(html);
+    if (jsonLd.title) fields.title = jsonLd.title;
+    if (jsonLd.author) fields.author = jsonLd.author;
+    if (jsonLd.coverUrl) fields.coverUrl = jsonLd.coverUrl;
+    fields.bodyCandidates.push(...jsonLd.bodyCandidates);
+
+    const initialStateRaw = extractAssignedObject(html, '__INITIAL_STATE__');
+    if (initialStateRaw) {
       try {
-        const state = JSON.parse(stateRaw.replace(/\bundefined\b/g, 'null')) as unknown;
-        const article = findBestObject(state, (record) => {
-          let score = 0;
-          if (typeof record.title === 'string' && record.title) score += 2;
-          if (typeof record.article_content === 'string' && record.article_content) score += 3;
-          if (typeof record.mark_content === 'string' && record.mark_content) score += 2;
-          if (isRecord(record.user_info)) score += 1;
-          if (typeof record.article_id === 'string') score += 1;
-          return score;
-        });
-        if (article) {
-          title =
-            firstString(
-              isRecord(article.article_info) ? article.article_info.title : undefined,
-              article.title,
-              title,
-            ) ?? title;
-          const info = isRecord(article.article_info) ? article.article_info : article;
-          const user = isRecord(info.user_info)
-            ? info.user_info
-            : isRecord(article.user_info)
-              ? article.user_info
-              : undefined;
-          author =
-            firstString(
-              user?.user_name,
-              user?.username,
-              user?.name,
-              isRecord(article.author) ? article.author.name : undefined,
-            ) ?? author;
-          const rawContent = firstString(
-            info.article_content,
-            article.article_content,
-            info.mark_content,
-            article.mark_content,
-          );
-          if (rawContent) {
-            const converted = /<[a-z][\s\S]*>/i.test(rawContent)
-              ? htmlToMarkdown(rawContent)
-              : rawContent;
-            body = converted.trim();
-          }
-          const infoCover = firstString(info.cover_image, article.cover_image);
-          if (infoCover) coverUrl = infoCover;
-        }
+        const state = JSON.parse(initialStateRaw.replace(/\bundefined\b/g, 'null')) as unknown;
+        applyJuejinStateObject(state, fields);
       } catch {
-        /* fallback to JSON-LD / DOM */
+        /* 继续尝试其他来源 */
       }
     }
 
-    // 2. JSON-LD Article
-    if (!body) {
-      for (const match of html.matchAll(
-        /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
-      )) {
-        try {
-          const ld = JSON.parse(match[1]!.trim()) as Record<string, unknown>;
-          const graph = Array.isArray(ld['@graph']) ? ld['@graph'] : [ld];
-          for (const item of graph) {
-            if (!isRecord(item)) continue;
-            const rawType = item['@type'];
-            const type =
-              typeof rawType === 'string'
-                ? rawType
-                : Array.isArray(rawType)
-                  ? rawType.filter((t): t is string => typeof t === 'string').join(' ')
-                  : '';
-            if (!/Article|BlogPosting|NewsArticle/i.test(type)) continue;
-            title = firstString(item.headline, item.name, title) ?? title;
-            const itemAuthor = isRecord(item.author) ? item.author.name : item.author;
-            author = firstString(itemAuthor, author) ?? author;
-            const articleBody = firstString(item.articleBody, item.text);
-            if (articleBody) body = articleBody;
-            break;
-          }
-        } catch {
-          /* ignore malformed JSON-LD */
-        }
-      }
+    const nuxtStart = html.indexOf('window.__NUXT__');
+    if (nuxtStart >= 0) {
+      const scriptEnd = html.indexOf('</script>', nuxtStart);
+      const script = html.slice(nuxtStart, scriptEnd < 0 ? undefined : scriptEnd);
+      const packed = extractNuxtPackedFields(script);
+      if (packed.title) fields.title = packed.title;
+      if (packed.author) fields.author = packed.author;
+      if (packed.coverUrl) fields.coverUrl = packed.coverUrl;
+      fields.bodyCandidates.push(...packed.bodyCandidates);
     }
 
-    // 3. 页面渲染后的正文 DOM
-    if (!body) {
-      const bodyHtml =
-        extractClassInnerHtml(html, ['article-content', 'markdown-body', 'article-viewer']) ||
-        html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1] ||
-        '';
-      body = htmlToMarkdown(bodyHtml);
-    }
-    if (!title) {
-      const titleHtml =
+    // 2. 页面渲染后的正文 DOM。
+    const domHtml =
+      extractClassInnerHtml(html, ['article-viewer', 'markdown-body', 'article-content']) ||
+      extractElementInnerHtml(html, 'article-root') ||
+      html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1] ||
+      html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] ||
+      '';
+    const domBody = juejinRawToMarkdown(domHtml);
+    if (domBody.trim()) fields.bodyCandidates.push(domBody);
+
+    // 3. 标题 / 作者 / 封面回退。
+    if (!fields.title) {
+      const domTitleHtml =
         html.match(
           /<h1\b[^>]*class=["'][^"']*article-title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i,
         )?.[1] ?? '';
-      title = stripHtml(titleHtml);
+      fields.title =
+        cleanJuejinTitle(stripHtml(domTitleHtml)) ||
+        cleanJuejinTitle(extractMeta(html, 'og:title')) ||
+        cleanJuejinTitle(extractMeta(html, 'twitter:title')) ||
+        cleanJuejinTitle(extractHtmlTitle(html));
     }
-    if (!author) {
+    if (!fields.author) {
       const authorHtml =
         html.match(
           /<[a-z0-9]+\b[^>]*class=["'][^"']*(?:author-name|username)[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
         )?.[1] ?? '';
-      author = stripHtml(authorHtml) || undefined;
+      fields.author =
+        stripHtml(authorHtml) || extractMeta(html, 'author') || undefined;
+    }
+    if (!fields.coverUrl) {
+      fields.coverUrl =
+        extractMeta(html, 'og:image') ||
+        extractMeta(html, 'twitter:image') ||
+        undefined;
     }
 
-    if (!body.trim()) {
+    // 4. 选取最完整的正文；仍为空时回退到整页内容，再交给智能录入的草稿流程提炼。
+    let body = '';
+    for (const candidate of fields.bodyCandidates) {
+      const trimmed = candidate.trim();
+      if (trimmed.length > body.length) body = trimmed;
+    }
+    if (!body) {
+      const fullPageHtml =
+        /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html)?.[1] ?? html;
+      body = juejinRawToMarkdown(fullPageHtml);
+    }
+    if (!body) {
       body = extractMeta(html, 'og:description') || extractMeta(html, 'description');
     }
-    if (!title && !body.trim()) {
-      throw new Error('未能从掘金文章提取到标题或正文，可能需要登录或文章已删除');
+    if (!body.trim()) {
+      throw new Error('未能从掘金文章提取到正文，可能需要登录或文章已删除');
     }
-    const finalUrl = page.finalUrl;
-    const canonicalTitle = title || '掘金文章';
+
+    const title = cleanJuejinTitle(fields.title ?? '');
     return {
-      finalUrl,
-      title: canonicalTitle,
-      author,
-      coverUrl,
+      finalUrl: page.finalUrl,
+      title: title || '掘金文章',
+      author: fields.author,
+      coverUrl: fields.coverUrl,
       contentKind: 'article',
       body: body.trim(),
       transcriptSource: 'description',
@@ -922,6 +1468,7 @@ export class LinkParserService {
     let durationSeconds: number | undefined;
     let videoUrl: string | undefined;
     let imageCount = 0;
+    let imageUrls: string[] = [];
     let coverUrl = extractMeta(html, 'og:image') || undefined;
     const tags: string[] = [];
 
@@ -955,6 +1502,7 @@ export class LinkParserService {
             }
           }
           if (Array.isArray(note.imageList)) imageCount = note.imageList.length;
+          imageUrls = collectXhsImageUrls(note);
           const video = isRecord(note.video) ? note.video : undefined;
           if (video) {
             const media = isRecord(video.media) ? video.media : undefined;
@@ -997,10 +1545,90 @@ export class LinkParserService {
       }
     }
 
+    // 图文笔记：下载图片并 OCR，把图片里的文字并入笔记内容。
+    let imageOcrTexts: string[] = [];
+    if (!isVideo && imageUrls.length > 0) {
+      const imagesToOcr = imageUrls.slice(0, MAX_XHS_OCR_IMAGES);
+      if (!this.mineru.isEnabled()) {
+        notice = '未配置图片解析服务（MINERU_API_TOKEN），仅提取到笔记正文';
+      } else {
+        const downloaded = await Promise.all(
+          imagesToOcr.map(async (imageUrl, index) => {
+            try {
+              const response = await this.http.fetch(imageUrl, {
+                headers: {
+                  ...MOBILE_HEADERS,
+                  referer: 'https://www.xiaohongshu.com/',
+                  accept:
+                    'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+                },
+                maxBytes: MAX_LINK_IMAGE_BYTES,
+                timeoutMs: 30_000,
+              });
+              const contentType = response.contentType.toLowerCase();
+              if (!contentType.startsWith('image/') || !response.buffer.length) {
+                this.logger.warn(`小红书图片响应不是有效图片：${imageUrl}`);
+                return null;
+              }
+              return {
+                originalname: imageFileName(
+                  index,
+                  contentType,
+                  response.finalUrl,
+                ),
+                buffer: response.buffer,
+              } satisfies MineruParseInput;
+            } catch (error) {
+              const message =
+                error instanceof Error ? error.message : String(error);
+              this.logger.warn(`小红书图片下载失败：${imageUrl}，${message}`);
+              return null;
+            }
+          }),
+        );
+        const files = downloaded.filter(
+          (item): item is MineruParseInput => item !== null,
+        );
+        if (files.length === 0) {
+          notice = '未能下载小红书图片，仅提取到笔记正文';
+        } else {
+          try {
+            const texts = await this.mineru.ocrImages(files);
+            imageOcrTexts = texts.map((text) => text.trim());
+            const recognized = imageOcrTexts.filter(Boolean).length;
+            const failedDownloads = imagesToOcr.length - files.length;
+            if (recognized === 0) {
+              notice = '小红书图片未识别到文字，仅提取到笔记正文';
+            } else if (failedDownloads > 0 || recognized < files.length) {
+              notice = `部分图片未解析成功，已识别 ${recognized}/${imagesToOcr.length} 张图片文字`;
+            } else if (imageUrls.length > imagesToOcr.length) {
+              notice = `图片较多，仅解析前 ${imagesToOcr.length} 张`;
+            }
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            notice = `图片内容解析失败（${message}），仅提取到笔记正文`;
+            this.logger.warn(`小红书图片 OCR 失败：${message}`);
+          }
+        }
+      }
+    }
+
     const parts: string[] = [];
     if (transcript) parts.push(transcript);
     if (description) parts.push(description.trim());
     if (imageCount > 0) parts.push(`（图片笔记，共 ${imageCount} 张图片）`);
+    const ocrSections: string[] = [];
+    for (let index = 0; index < imageOcrTexts.length; index += 1) {
+      const text = imageOcrTexts[index];
+      if (!text) continue;
+      ocrSections.push(
+        `### 图 ${index + 1}\n\n${demoteMarkdownHeadings(text)}`,
+      );
+    }
+    if (ocrSections.length > 0) {
+      parts.push(`## 图片文字内容\n\n${ocrSections.join('\n\n')}`);
+    }
     if (tags.length) parts.push(`标签：${tags.map((tag) => `#${tag}`).join(' ')}`);
     let body = parts.filter(Boolean).join('\n\n');
     if (!body) body = title ?? '';
@@ -1008,7 +1636,7 @@ export class LinkParserService {
       throw new Error('未能从小红书链接提取到内容，可能需要登录或链接已失效');
     }
     if (!transcript) {
-      if (!notice) {
+      if (isVideo && !notice) {
         notice = this.asr.isEnabled()
           ? '未能获取小红书视频音轨，仅提取到笔记正文'
           : '未配置语音转写服务（ASR_API_KEY），仅提取到笔记正文 / 视频文案';

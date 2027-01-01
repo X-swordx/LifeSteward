@@ -9,20 +9,20 @@
 
 把小红书、抖音、微信公众号、B站、小宇宙 Podcast、掘金或普通网页的链接直接粘贴/分享进录入框，系统自动完成：
 
-1. **一键提炼**：抓取文章正文、视频字幕/简介、播客 Show Notes；配置 ASR 后可对音视频做语音转写，1 小时内容由后台在 1 分钟内提取出可整理文本。
+1. **一键提炼**：抓取文章正文、视频字幕/简介、播客 Show Notes；配置 ASR 后可对音视频做语音转写；图文笔记（如小红书图片笔记）会下载图片并批量 OCR 提取图片里的文字，1 小时内容由后台在 1 分钟内提取出可整理文本。
 2. **转化沉淀**：LLM 生成「速览卡片」（标题、摘要、核心观点 `corePoints`），核对页可编辑，保存时核心观点同步写入正文 `## 核心观点` 小节。
 
 ## 支持平台与提取策略
 
 | 平台 | 域名示例 | 提取方式 | 文本来源优先级 |
 | --- | --- | --- | --- |
-| 小红书 | `xhslink.com`、`xiaohongshu.com` | 解析页面 `window.__INITIAL_STATE__` 中的笔记数据 | 视频转写（ASR）→ 笔记正文 |
+| 小红书 | `xhslink.com`、`xiaohongshu.com` | 解析页面 `window.__INITIAL_STATE__` 中的笔记数据；图文笔记从 `imageList` 收集图片地址，下载后经 MinerU 批量 OCR（`is_ocr: true`），图片文字并入笔记内容 | 视频转写（ASR）→ 图片 OCR（图文笔记）→ 笔记正文 |
 | 抖音 | `v.douyin.com`、`douyin.com`、`iesdouyin.com` | 解析分享页 `_ROUTER_DATA` / `__UNIVERSAL_DATA_FOR_REHYDRATION__` / `RENDER_DATA` | 视频转写（ASR）→ 作品文案 |
 | 公众号 | `mp.weixin.qq.com` | 抓取 `#js_content` HTML 并转 Markdown | 文章正文 |
 | B站 | `b23.tv`、`bilibili.com` | 公开 `view` / `player/v2` 接口获取标题、作者、时长与字幕；必要时 `playurl` 获取音频 | 公开字幕 → 视频语音转写（ASR）→ 视频简介 |
 | 小宇宙 Podcast | `xiaoyuzhoufm.com` | 解析 `__NEXT_DATA__` / JSON-LD 单集信息与音频地址 | 音频语音转写（ASR）→ Show Notes |
-| 掘金 | `juejin.cn`、`juejin.im` | 解析页面 `__INITIAL_STATE__` 中的文章 HTML / Markdown，回退 JSON-LD 与 `.article-content` / `.markdown-body` DOM | 文章正文 → meta 描述 |
-| 普通网页 | 其他 http/https 链接 | 抓取 `<article>` / `<main>` / `<body>` 并转 Markdown | 正文 → meta 描述 |
+| 掘金 | `juejin.cn`、`juejin.im` | 先抓取完整页面，解析 Nuxt `window.__NUXT__`（含压缩函数状态与 `article_info.web_html_content`）/ 旧版 `__INITIAL_STATE__` / JSON-LD，回退正文 DOM 与整页内容转 Markdown，再交给既有新增文档（AI 智能录入）草稿流程提炼信息 | 文章正文 → 整页内容 → meta 描述 |
+| 普通网页 | 其他 http/https 链接 | 抓取 `<article>` / `<main>` / `<body>` 并转 Markdown；直接指向图片的响应（`Content-Type: image/*`）下载后走 MinerU OCR | 正文 → meta 描述；图片链接为 OCR 文字 |
 
 ## 交互与状态
 
@@ -53,8 +53,10 @@
 ## 安全与边界
 
 - 仅允许 `http` / `https` 链接，拒绝带用户名密码的 URL、`localhost`、`.local` / `.internal` 域名及私有 IPv4/IPv6 地址。
+- 域名 DNS 解析结果落入 `198.18.0.0/15`（RFC 2544 保留段，常见 Clash / mihomo 等 TUN 代理的 fake-IP）时仅按域名放行，字面 IP 仍拦截。
 - 每次重定向重新校验目标地址并解析 DNS 检查是否落入内网；最多 4 次重定向。
 - 默认单次抓取超时 15 秒、响应上限 5 MB；链接解析失败不影响其他来源与整体录入流程。
+- 图文笔记图片经来源域名校验后下载，单张上限 15 MB，单篇最多 OCR 前 18 张；单张下载/识别失败或 MinerU 未配置、超时时保留笔记正文并给出可读提示，不中断录入。
 - 解析内容统一截断到 60,000 字符并提示「链接内容过长，已截断部分内容」。
 - 平台页面结构变化、反爬或需要登录时返回可读中文错误，提示用户改用手动摘录或稍后重试。
 
@@ -71,11 +73,13 @@
 | `ASR_LANGUAGE` | 转写语言 | `zh` |
 | `ASR_TIMEOUT_MS` | 单个音频转写超时（毫秒） | `120000` |
 | `ASR_MAX_BYTES` | 单个音频大小上限（字节） | `52428800` |
+| `MINERU_API_TOKEN` | MinerU 精准解析 Token；用于图片笔记 / 图片链接 OCR，未配置时回退笔记正文并提示 | 空 |
+| `MINERU_POLL_TIMEOUT_MS` | 图片批量 OCR 轮询超时（毫秒） | `600000` |
 
 ## 验收标准
 
 - **AC-L1** 粘贴小红书 / 抖音 / 公众号 / B站 / 小宇宙 / 掘金 / 普通网页链接后，前端显示平台识别结果；后端能解析链接并返回 `links` 项。
-- **AC-L2** 公众号文章提取标题、作者与正文 Markdown；掘金文章提取标题、作者与正文 Markdown（内嵌状态缺失时回退 JSON-LD / 正文 DOM）；普通网页提取标题与正文；小红书、抖音、小宇宙提取标题、作者、文案/笔记/音频信息。
+- **AC-L2** 公众号文章提取标题、作者与正文 Markdown；掘金文章先抓取整页内容并提取标题、作者与完整正文 Markdown，支持 Nuxt `window.__NUXT__` 压缩状态、`__INITIAL_STATE__`、JSON-LD、正文 DOM 与整页回退，正文为空时返回可读失败原因并交给既有新增文档草稿流程提炼；普通网页提取标题与正文；小红书、抖音、小宇宙提取标题、作者、文案/笔记/音频信息；小红书图文笔记下载图片并批量 OCR，把图片中的标题、动作/步骤、数字与说明并入正文并参与速览卡片提炼；直接图片链接也通过 OCR 提取文字；MinerU 未配置、单张失败或超时时保留已有文案并在 `notice` 中给出可读提示。
 - **AC-L3** B站视频优先使用公开字幕；无字幕且未配置 `ASR_API_KEY` 时回退视频简介并提示；配置 ASR 后可下载音频转写。
 - **AC-L4** 小宇宙与抖音在配置 ASR 时支持语音转写；未配置或转写失败时回退 Show Notes / 文案并给出可读提示，不中断录入。
 - **AC-L5** 核对页展示速览卡片与核心观点；编辑核心观点后保存，提交接口收到 `corePoints`，文档正文 `## 核心观点` 小节与所填内容一致。

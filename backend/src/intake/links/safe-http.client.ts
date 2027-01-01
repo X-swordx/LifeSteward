@@ -64,6 +64,26 @@ export function isPrivateIpAddress(address: string): boolean {
 }
 
 /**
+ * 198.18.0.0/15 是 RFC 2544 基准测试保留段，Clash / mihomo 等 TUN 代理常用它做
+ * fake-IP 映射（所有域名都解析到这个段，由代理接管转发）。仅对域名解析结果放行，
+ * 字面 IP 仍按内网地址拦截，避免绕过 SSRF 校验直接访问保留地址。
+ */
+function isFakeIpRange(address: string): boolean {
+  const parts = address.split('.').map(Number);
+  if (
+    parts.length !== 4 ||
+    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+  ) {
+    return false;
+  }
+  return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+}
+
+export function isBlockedResolvedAddress(address: string): boolean {
+  return isPrivateIpAddress(address) && !isFakeIpRange(address);
+}
+
+/**
  * 校验外部链接，拒绝 file:/javascript: 等协议以及内网地址，避免 SSRF。
  * 返回规范化后的 URL；不合法时抛出可直接展示给用户的错误。
  */
@@ -229,7 +249,7 @@ export class SafeHttpClient {
     } catch {
       throw new Error(`无法解析域名：${host}`);
     }
-    if (addresses.some((item) => isPrivateIpAddress(item.address))) {
+    if (addresses.some((item) => isBlockedResolvedAddress(item.address))) {
       throw new Error('不支持访问内网或本机地址');
     }
   }

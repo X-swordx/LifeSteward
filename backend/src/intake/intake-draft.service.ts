@@ -9,6 +9,8 @@ import type { IntakeDraft } from './intake.types.js';
 
 export const INTAKE_SOURCE_CHAR_BUDGET = 60000;
 export const MAX_CORE_POINTS = 5;
+/** 长文（含整页链接内容）整理输出较长，默认给模型留足生成时间 */
+export const DEFAULT_AI_INTAKE_TIMEOUT_MS = 120_000;
 
 export const INTAKE_SYSTEM_PROMPT = `你是 LifeSteward 的智能录入整理助手。用户会给出文字说明、附件解析结果和/或分享链接（网页文章、视频、播客）的提取内容，请把它们整理成一篇结构化知识文档草稿，并生成“速览卡片”。
 
@@ -308,9 +310,13 @@ export class IntakeDraftService {
       config.get<string>('MODEL_NAME')?.trim() ||
       config.get<string>('LLM_MODEL')?.trim() ||
       'qwen-plus';
-    const timeout = Number(config.get('AI_INTAKE_TIMEOUT_MS', 30000));
+    const timeout = Number(
+      config.get('AI_INTAKE_TIMEOUT_MS', DEFAULT_AI_INTAKE_TIMEOUT_MS),
+    );
     this.timeoutMs =
-      Number.isFinite(timeout) && timeout > 0 ? timeout : 30000;
+      Number.isFinite(timeout) && timeout > 0
+        ? timeout
+        : DEFAULT_AI_INTAKE_TIMEOUT_MS;
   }
 
   async generate(input: IntakeDraftInput): Promise<IntakeDraftOutcome> {

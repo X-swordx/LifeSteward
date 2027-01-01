@@ -48,6 +48,6 @@ import {
     DocumentShareService,
     DocumentVersionService,
   ],
-  exports: [DocumentService, DocumentReviewService, FileParserService],
+  exports: [DocumentService, DocumentReviewService, FileParserService, MineruParser],
 })
 export class DocumentModule { }

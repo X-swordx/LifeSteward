@@ -504,6 +504,157 @@ describe('MineruParser', () => {
     ).rejects.toThrow('解析结果包含图片，但 RustFS 未启用，无法替换图片地址');
   });
 
+  it('ocrImages 批量 OCR：强制 is_ocr=true、去图片引用且不依赖 RustFS', async () => {
+    const zip1 = await makeZip({
+      'full.md': '# 图一标题\n\n![](images/a.jpg)\n\n## 深蹲\n\n20次/组',
+      'images/a.jpg': Buffer.from([1]),
+    });
+    const zip2 = await makeZip({
+      'full.md': '# 图二标题\n\n![](images/b.jpg)\n\n跳绳 100次/组',
+    });
+    const calls: FetchCall[] = [];
+    let pollCount = 0;
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = urlOf(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'POST' && url.endsWith('/api/v4/file-urls/batch')) {
+          calls.push({
+            url,
+            init,
+            body: init?.body ? JSON.parse(init.body as string) : undefined,
+          });
+          return apiOk({
+            batch_id: 'batch-ocr',
+            file_urls: ['http://upload.local/1', 'http://upload.local/2'],
+          });
+        }
+        if (method === 'PUT') {
+          calls.push({ url, init });
+          return new Response('', { status: 200 });
+        }
+        if (url.includes('/api/v4/extract-results/batch/batch-ocr')) {
+          calls.push({ url, init });
+          pollCount += 1;
+          if (pollCount === 1) {
+            return apiOk({
+              extract_result: [
+                { file_name: 'p1.jpg', state: 'running' },
+                {
+                  file_name: 'p2.jpg',
+                  state: 'done',
+                  full_zip_url: 'http://zip.local/2.zip',
+                },
+              ],
+            });
+          }
+          return apiOk({
+            extract_result: [
+              {
+                file_name: 'p1.jpg',
+                state: 'done',
+                full_zip_url: 'http://zip.local/1.zip',
+              },
+              {
+                file_name: 'p2.jpg',
+                state: 'done',
+                full_zip_url: 'http://zip.local/2.zip',
+              },
+            ],
+          });
+        }
+        if (url === 'http://zip.local/1.zip') {
+          return new Response(new Uint8Array(zip1), { status: 200 });
+        }
+        if (url === 'http://zip.local/2.zip') {
+          return new Response(new Uint8Array(zip2), { status: 200 });
+        }
+        throw new Error(`unexpected ${method} ${url}`);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { rustfs, uploadBytes } = createRustfs(false);
+    const parser = new MineruParser(
+      createConfig({
+        MINERU_API_TOKEN: 'tok',
+        MINERU_API_BASE: 'http://mineru.local',
+        MINERU_POLL_INTERVAL_MS: 1,
+      }),
+      rustfs,
+    );
+
+    const texts = await parser.ocrImages([
+      { originalname: 'p1.jpg', buffer: Buffer.from('1') },
+      { originalname: 'p2.jpg', buffer: Buffer.from('2') },
+    ]);
+
+    expect(texts).toEqual([
+      '# 图一标题\n\n## 深蹲\n\n20次/组',
+      '# 图二标题\n\n跳绳 100次/组',
+    ]);
+    expect(pollCount).toBe(2);
+    expect(parser.isEnabled()).toBe(true);
+    const batchCall = calls.find((call) =>
+      call.url.endsWith('/file-urls/batch'),
+    )!;
+    const body = batchCall.body as {
+      files: Array<{ name: string; is_ocr: boolean }>;
+    };
+    expect(body.files).toHaveLength(2);
+    expect(body.files.map((file) => file.is_ocr)).toEqual([true, true]);
+    expect(body.files.map((file) => file.name)).toEqual(['p1.jpg', 'p2.jpg']);
+    expect(calls.filter((call) => call.init?.method === 'PUT')).toHaveLength(2);
+    expect(uploadBytes).not.toHaveBeenCalled();
+  });
+
+  it('ocrImages 单张失败返回空串，其余图片继续', async () => {
+    const zip2 = await makeZip({ 'full.md': '第二张文字' });
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (init?.method === 'POST' && url.endsWith('/file-urls/batch')) {
+          return apiOk({
+            batch_id: 'batch-partial',
+            file_urls: ['http://upload.local/1', 'http://upload.local/2'],
+          });
+        }
+        if (init?.method === 'PUT') return new Response('', { status: 200 });
+        if (url.includes('/extract-results/batch/batch-partial')) {
+          return apiOk({
+            extract_result: [
+              { file_name: 'bad.jpg', state: 'failed', err_msg: '图片损坏' },
+              {
+                file_name: 'ok.jpg',
+                state: 'done',
+                full_zip_url: 'http://zip.local/2.zip',
+              },
+            ],
+          });
+        }
+        if (url === 'http://zip.local/2.zip') {
+          return new Response(new Uint8Array(zip2), { status: 200 });
+        }
+        throw new Error(`unexpected ${url}`);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const parser = new MineruParser(
+      createConfig({
+        MINERU_API_TOKEN: 'tok',
+        MINERU_API_BASE: 'http://mineru.local',
+        MINERU_POLL_INTERVAL_MS: 1,
+      }),
+      createRustfs(false).rustfs,
+    );
+
+    const texts = await parser.ocrImages([
+      { originalname: 'bad.jpg', buffer: Buffer.from('1') },
+      { originalname: 'ok.jpg', buffer: Buffer.from('2') },
+    ]);
+
+    expect(texts).toEqual(['', '第二张文字']);
+  });
+
   it('rewriteImageUrls：长路径优先、HTML src、未命中不变', () => {
     const urls = new Map<string, string>([
       ['images/a.png', 'http://r/a'],

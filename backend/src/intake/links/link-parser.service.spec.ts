@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MineruParser } from '../../document/parser/mineru.parser.js';
 import type { AsrService } from './asr.service.js';
 import { LinkParserService } from './link-parser.service.js';
 import type { SafeHttpClient, SafeFetchResponse } from './safe-http.client.js';
@@ -17,27 +18,43 @@ function textResponse(finalUrl: string, text: string): {
   };
 }
 
-function createParser(options: { asrEnabled?: boolean; transcribe?: string } = {}) {
+function createParser(options: {
+  asrEnabled?: boolean;
+  transcribe?: string;
+  mineruEnabled?: boolean;
+  ocrTexts?: string[];
+  ocrError?: string;
+} = {}) {
   const http = {
     fetchText: vi.fn(),
     fetchJson: vi.fn(),
-    fetch: vi.fn(async (): Promise<SafeFetchResponse> => ({
-      finalUrl: 'https://cdn.example.com/audio.mp3',
-      status: 200,
-      contentType: 'audio/mpeg',
-      buffer: Buffer.from('audio'),
-    })),
+    fetch: vi.fn(
+      async (_url?: string, _options?: unknown): Promise<SafeFetchResponse> => ({
+        finalUrl: 'https://cdn.example.com/audio.mp3',
+        status: 200,
+        contentType: 'audio/mpeg',
+        buffer: Buffer.from('audio'),
+      }),
+    ),
   };
   const asr = {
     isEnabled: vi.fn(() => options.asrEnabled ?? false),
     transcribeUrl: vi.fn(async () => options.transcribe ?? '这是语音转写结果'),
     transcribeBuffer: vi.fn(),
   };
+  const mineru = {
+    isEnabled: vi.fn(() => options.mineruEnabled ?? false),
+    ocrImages: vi.fn(async (_files?: unknown[]) => {
+      if (options.ocrError) throw new Error(options.ocrError);
+      return options.ocrTexts ?? [];
+    }),
+  };
   const parser = new LinkParserService(
     http as unknown as SafeHttpClient,
     asr as unknown as AsrService,
+    mineru as unknown as MineruParser,
   );
-  return { parser, http, asr };
+  return { parser, http, asr, mineru };
 }
 
 describe('LinkParserService 公众号', () => {
@@ -386,6 +403,124 @@ describe('LinkParserService 小宇宙 / 抖音 / 小红书', () => {
     expect(result.content).toContain('今天分享三套通勤搭配');
     expect(result.content).toContain('图片笔记，共 1 张图片');
     expect(result.content).toContain('#穿搭');
+    expect(result.notice).toContain('MINERU_API_TOKEN');
+    expect(http.fetch).not.toHaveBeenCalled();
+  });
+
+  it('小红书图文笔记下载图片并解析图片文字', async () => {
+    const { parser, http, mineru } = createParser({
+      mineruEnabled: true,
+      ocrTexts: ['# 深蹲\n\n20次/组，完成4-5组', '## 跳绳\n\n100次/组，完成8-10组'],
+    });
+    const state = {
+      note: {
+        noteDetailMap: {
+          '66abc': {
+            note: {
+              noteId: '66abc',
+              title: '居家燃脂动作',
+              desc: '今天分享两组动作',
+              user: { nickname: '健身博主' },
+              imageList: [
+                {
+                  url: 'http://sns-webpic-qc.xhscdn.com/notes/a!h5_1080jpg',
+                  infoList: [
+                    {
+                      imageScene: 'H5_PRV',
+                      url: 'http://sns-webpic-qc.xhscdn.com/notes/a!style',
+                    },
+                    {
+                      imageScene: 'H5_DTL',
+                      url: 'http://sns-webpic-qc.xhscdn.com/notes/a!h5_1080jpg',
+                    },
+                  ],
+                },
+                { urlDefault: 'https://img.example.com/2.png' },
+              ],
+            },
+          },
+        },
+      },
+    };
+    http.fetchText.mockResolvedValue(
+      textResponse(
+        'https://www.xiaohongshu.com/discovery/item/66abc',
+        `<html><body><script>window.__INITIAL_STATE__ = ${JSON.stringify(state)}</script></body></html>`,
+      ),
+    );
+    http.fetch.mockImplementation(async (url: string) => ({
+      finalUrl: url,
+      status: 200,
+      contentType: url.endsWith('.png') ? 'image/png' : 'image/jpeg',
+      buffer: Buffer.from('img'),
+    }));
+
+    const result = await parser.parse('https://www.xiaohongshu.com/discovery/item/66abc');
+
+    expect(result.status).toBe('ok');
+    expect(result.notice).toBeUndefined();
+    expect(result.content).toContain('## 图片文字内容');
+    expect(result.content).toContain('深蹲');
+    expect(result.content).toContain('20次/组，完成4-5组');
+    expect(result.content).toContain('100次/组，完成8-10组');
+    expect(mineru.ocrImages).toHaveBeenCalledTimes(1);
+    const files = mineru.ocrImages.mock.calls[0]?.[0] as Array<{
+      originalname: string;
+      buffer: Buffer;
+    }>;
+    expect(files).toHaveLength(2);
+    expect(files[0]!.originalname).toBe('image-01.jpg');
+    expect(files[1]!.originalname).toBe('image-02.png');
+    const firstImageCall = http.fetch.mock.calls[0] as [
+      string,
+      { headers: Record<string, string>; maxBytes: number },
+    ];
+    expect(firstImageCall[0]).toBe(
+      'https://sns-webpic-qc.xhscdn.com/notes/a!h5_1080jpg',
+    );
+    expect(firstImageCall[1].headers.referer).toBe('https://www.xiaohongshu.com/');
+    expect(firstImageCall[1].maxBytes).toBeGreaterThan(5 * 1024 * 1024);
+  });
+
+  it('小红书图片 OCR 失败时回退到笔记正文并提示', async () => {
+    const { parser, http } = createParser({
+      mineruEnabled: true,
+      ocrError: 'MinerU 解析超时（600s）',
+    });
+    const state = {
+      note: {
+        noteDetailMap: {
+          '66abc': {
+            note: {
+              noteId: '66abc',
+              title: '通勤穿搭分享',
+              desc: '今天分享三套通勤搭配',
+              imageList: [{ url: 'https://img.example.com/1.jpg' }],
+            },
+          },
+        },
+      },
+    };
+    http.fetchText.mockResolvedValue(
+      textResponse(
+        'https://www.xiaohongshu.com/explore/66abc',
+        `<html><body><script>window.__INITIAL_STATE__ = ${JSON.stringify(state)}</script></body></html>`,
+      ),
+    );
+    http.fetch.mockResolvedValue({
+      finalUrl: 'https://img.example.com/1.jpg',
+      status: 200,
+      contentType: 'image/jpeg',
+      buffer: Buffer.from('img'),
+    });
+
+    const result = await parser.parse('https://www.xiaohongshu.com/explore/66abc');
+
+    expect(result.status).toBe('ok');
+    expect(result.content).toContain('今天分享三套通勤搭配');
+    expect(result.content).not.toContain('## 图片文字内容');
+    expect(result.notice).toContain('图片内容解析失败');
+    expect(result.notice).toContain('仅提取到笔记正文');
   });
 
   it('抓取失败时收敛为 failed 状态', async () => {
@@ -397,6 +532,46 @@ describe('LinkParserService 小宇宙 / 抖音 / 小红书', () => {
     expect(result.status).toBe('failed');
     expect(result.error).toContain('404');
     expect(result.content).toBe('');
+  });
+});
+
+describe('LinkParserService 图片链接', () => {
+  it('直接图片链接下载并 OCR 文字', async () => {
+    const { parser, http, mineru } = createParser({
+      mineruEnabled: true,
+      ocrTexts: ['# 图片标题\n\n图片里的正文'],
+    });
+    http.fetchText.mockResolvedValue({
+      finalUrl: 'https://img.example.com/note.png',
+      contentType: 'image/png',
+      text: '',
+      buffer: Buffer.from('png-bytes'),
+    });
+
+    const result = await parser.parse('https://img.example.com/note.png');
+
+    expect(result.status).toBe('ok');
+    expect(result.title).toBe('note');
+    expect(result.content).toContain('图片标题');
+    expect(result.content).toContain('图片里的正文');
+    expect(mineru.ocrImages).toHaveBeenCalledWith([
+      { originalname: 'image-01.png', buffer: Buffer.from('png-bytes') },
+    ]);
+  });
+
+  it('未配置图片解析服务时直接图片链接返回失败并提示', async () => {
+    const { parser, http } = createParser();
+    http.fetchText.mockResolvedValue({
+      finalUrl: 'https://img.example.com/note.png',
+      contentType: 'image/png',
+      text: '',
+      buffer: Buffer.from('png-bytes'),
+    });
+
+    const result = await parser.parse('https://img.example.com/note.png');
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toContain('MINERU_API_TOKEN');
   });
 });
 
@@ -482,5 +657,80 @@ describe('LinkParserService 掘金', () => {
 
     expect(result.status).toBe('failed');
     expect(result.error).toContain('掘金文章');
+  });
+
+  it('Nuxt 压缩状态缺少正文 DOM 时仍能提取完整文章与变量标题', async () => {
+    const { parser, http } = createParser();
+    const script = [
+      'window.__NUXT__=(function(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,A,B,C,D,E,F,G){',
+      'J.user_name=E;',
+      'return {state:{view:{column:{entry:{article_info:{article_id:m,title:y,brief_content:z,',
+      'web_html_content:"\\u003Cstyle\\u003E.markdown-body{color:#333}\\u003C/style\\u003E\\u003Ch2\\u003E后端思维\\u003C/h2\\u003E\\u003Cp\\u003E先看数据流\\u003C/p\\u003E\\u003Cdiv\\u003E\\u003Cp\\u003E再看数据表\\u003C/p\\u003E\\u003C/div\\u003E",',
+      'mark_content:e,cover_image:"https:\\u002F\\u002Fimg.example.com\\u002Fcover.jpg"}}}}}}',
+      '}(false,0,null,true,"","0",1,20,"topic",-62135596800,void 0,"recommended","7711308296166129698","hot","newest",3,2,"following","popular",185,{},"\\u002Fpost\\u002F7711308296166129698","created","uid","前端转全栈的思维","这里的摘要是变量 z","extra",1,2,3,"天天鸭",5,{}));',
+    ].join('');
+    http.fetchText.mockResolvedValue(
+      textResponse(
+        'https://juejin.cn/post/7711308296166129698',
+        `<html><head><title>前端转全栈的思维 - 掘金</title></head><body><script>${script}</script></body></html>`,
+      ),
+    );
+
+    const result = await parser.parse(
+      'https://juejin.cn/post/7711308296166129698',
+    );
+
+    expect(result.status).toBe('ok');
+    expect(result.title).toBe('前端转全栈的思维');
+    expect(result.author).toBe('天天鸭');
+    expect(result.coverUrl).toBe('https://img.example.com/cover.jpg');
+    expect(result.content).toContain('## 后端思维');
+    expect(result.content).toContain('先看数据流');
+    expect(result.content).toContain('再看数据表');
+    expect(result.content).not.toContain('<style>');
+    expect(result.content).not.toContain('color:#333');
+  });
+
+  it('正文容器缺失时回退抓取整页内容并清理标题后缀', async () => {
+    const { parser, http } = createParser();
+    http.fetchText.mockResolvedValue(
+      textResponse(
+        'https://juejin.cn/post/7711308296166129698',
+        `<html><head><title>只靠整页内容 - 掘金</title></head><body>
+          <div class="unknown-layout">
+            <h1>整页文章标题</h1>
+            <p>第一段完整正文</p>
+            <p>第二段完整正文</p>
+          </div>
+        </body></html>`,
+      ),
+    );
+
+    const result = await parser.parse(
+      'https://juejin.cn/post/7711308296166129698',
+    );
+
+    expect(result.status).toBe('ok');
+    expect(result.title).toBe('只靠整页内容');
+    expect(result.content).toContain('第一段完整正文');
+    expect(result.content).toContain('第二段完整正文');
+  });
+
+  it('只有标题而正文为空时返回失败而不是空正文成功', async () => {
+    const { parser, http } = createParser();
+    http.fetchText.mockResolvedValue(
+      textResponse(
+        'https://juejin.cn/post/7711308296166129698',
+        '<html><head><title>只有标题 - 掘金</title></head><body></body></html>',
+      ),
+    );
+
+    const result = await parser.parse(
+      'https://juejin.cn/post/7711308296166129698',
+    );
+
+    expect(result.status).toBe('failed');
+    expect(result.content).toBe('');
+    expect(result.error).toContain('正文');
   });
 });

@@ -43,7 +43,7 @@ pnpm dev
 
 ### 移动端 H5
 
-移动端访问根路径 `/` 或刷新其他非登录页面会自动进入 `/m`，桌面端仍进入 `/dashboard`。`/m` 是 H5 唯一的业务页面，按权限提供「AI 智能录入」与「问管家」两种模式：前者支持文字、图片、文件附件以及小红书 / 抖音 / 公众号 / B站 / 小宇宙 / 掘金 / 网页链接整理成草稿后保存或提交，并自动生成可编辑的「速览卡片」与核心观点；后者复用 PC 问管家的流式问答、引用阅读、历史会话与新对话，不提供关键词检索。登录页 `/login` 与桌面端共用，未登录访问 `/m` 会在登录后回到原地址。
+移动端访问根路径 `/` 或刷新其他非登录页面会自动进入 `/m`，桌面端仍进入 `/dashboard`。`/m` 是 H5 唯一的业务页面，按权限提供「AI 智能录入」与「问管家」两种模式：前者支持文字、图片、文件附件以及小红书 / 抖音 / 公众号 / B站 / 小宇宙 / 掘金 / 网页链接整理成草稿后保存或提交，并自动生成可编辑的「速览卡片」与核心观点；小红书图文笔记与直接图片链接会下载图片并 OCR 提取图片中的文字；后者复用 PC 问管家的流式问答、引用阅读、历史会话与新对话，不提供关键词检索。登录页 `/login` 与桌面端共用，未登录访问 `/m` 会在登录后回到原地址。
 
 完整的交互稿与验收标准见 [H5 线稿](docs/wireframes/h5-ai-intake.html)、[H5 需求规格](docs/specs/2026-12-27-h5-ai-intake.md) 和 [链接与音视频解析规格](docs/specs/2026-12-29-link-media-intake.md)。
 
@@ -53,7 +53,7 @@ pnpm dev
 
 ### 启用 AI 问答与录入
 
-[示例配置](backend/.env.example)默认使用模拟向量和模拟实体抽取。要生成真实回答与录入草稿，在本机 `backend/.env` 中设置 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL`，然后重启后端；录入解析图片 / PDF / Office 依赖 `MINERU_API_TOKEN`，草稿生成超时可通过 `AI_INTAKE_TIMEOUT_MS` 调整（默认 30000 毫秒）。录入框粘贴小红书 / 抖音 / 公众号 / B站 / 小宇宙 / 掘金 / 网页链接时会自动提取正文、字幕或简介；如需对无字幕视频与播客做语音转写，在 `backend/.env` 配置 `ASR_API_KEY`（OpenAI 兼容 `ASR_BASE_URL`、`ASR_MODEL` 可选，默认 `https://api.openai.com/v1` 与 `whisper-1`），未配置时自动回退到字幕、简介或 Show Notes。链接抓取超时与大小上限可通过 `LINK_FETCH_TIMEOUT_MS`、`LINK_FETCH_MAX_BYTES` 调整（默认 15 秒 / 5 MB）。要使用语义检索，按示例配置 `EMBEDDING_PROVIDER`、模型、向量维度和密钥，再发布用于检索的文档。
+[示例配置](backend/.env.example)默认使用模拟向量和模拟实体抽取。要生成真实回答与录入草稿，在本机 `backend/.env` 中设置 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL`，然后重启后端；录入解析图片 / PDF / Office 附件以及链接中的图片文字（小红书图文笔记、直接图片链接）依赖 `MINERU_API_TOKEN`，草稿生成超时可通过 `AI_INTAKE_TIMEOUT_MS` 调整（默认 120000 毫秒）。录入框粘贴小红书 / 抖音 / 公众号 / B站 / 小宇宙 / 掘金 / 网页链接时会自动提取正文、字幕或简介；小红书图文笔记会批量 OCR 图片并将图片中的文字并入整理来源；如需对无字幕视频与播客做语音转写，在 `backend/.env` 配置 `ASR_API_KEY`（OpenAI 兼容 `ASR_BASE_URL`、`ASR_MODEL` 可选，默认 `https://api.openai.com/v1` 与 `whisper-1`），未配置时自动回退到字幕、简介或 Show Notes。链接抓取超时与大小上限可通过 `LINK_FETCH_TIMEOUT_MS`、`LINK_FETCH_MAX_BYTES` 调整（默认 15 秒 / 5 MB）。要使用语义检索，按示例配置 `EMBEDDING_PROVIDER`、模型、向量维度和密钥，再发布用于检索的文档。
 
 ## 部署到 NAS
 
