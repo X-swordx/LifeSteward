@@ -2,13 +2,22 @@ import { del, get, patch, post, put, request } from './client'
 import type {
   ChatMessage,
   ChatResult,
+  CategoryNode,
   ChatSession,
   ChunkHit,
+  CommentItem,
   DocumentItem,
+  DocumentVersionItem,
+  ShareAccessResult,
+  ShareItem,
+  SharePreview,
   GraphEdge,
   GraphHit,
   GraphOverview,
   GraphNode,
+  IntakeAnalyzeResult,
+  IntakeCommitRequest,
+  IntakeCommitResult,
   LoginResult,
   PageResult,
   PermissionNode,
@@ -37,6 +46,7 @@ export const documentApi = {
     const qs = params.toString()
     return get<PageResult<DocumentItem>>(`/documents${qs ? `?${qs}` : ''}`)
   },
+  tags: () => get<string[]>('/documents/tags'),
   get: (id: string) => get<DocumentItem>(`/documents/${id}`),
   create: (body: Record<string, unknown>) => post<DocumentItem>('/documents', body),
   update: (id: string, body: Record<string, unknown>) =>
@@ -46,10 +56,39 @@ export const documentApi = {
   archive: (id: string) => put<DocumentItem>(`/documents/${id}/archive`),
   saveDraft: (id: string) => put<DocumentItem>(`/documents/${id}/save-draft`),
   uploadParse: (form: FormData) =>
-    request<{ documentId: string; title: string; status: number }>('/documents/upload/parse', {
+    request<{
+      documentId: string
+      title: string
+      status: number
+      fileUrl?: string | null
+      fileSize?: number
+      fileExtension?: string
+      contentLength?: number
+      contentPreview?: string
+    }>('/documents/upload/parse', {
       method: 'POST',
       body: form,
     }),
+  toggleLike: (id: string) =>
+    post<{ liked: boolean; likeCount: number }>(`/documents/${id}/likes`),
+  toggleFavorite: (id: string) =>
+    post<{ favorited: boolean; favouriteCount: number }>(`/documents/${id}/favorites`),
+  comments: (id: string) => get<CommentItem[]>(`/documents/${id}/comments`),
+  addComment: (id: string, content: string, parentId?: string) =>
+    post<{ comment: CommentItem; commentCount: number }>(`/documents/${id}/comments`, {
+      content,
+      ...(parentId ? { parentId } : {}),
+    }),
+  removeComment: (id: string, commentId: string) =>
+    del<{ commentCount: number }>(`/documents/${id}/comments/${commentId}`),
+  shares: (id: string) => get<ShareItem[]>(`/documents/${id}/shares`),
+  createShare: (id: string, body: { password?: string; expireDays?: number }) =>
+    post<ShareItem>(`/documents/${id}/shares`, body),
+  revokeShare: (id: string, shareId: string) =>
+    del<{ id: string }>(`/documents/${id}/shares/${shareId}`),
+  versions: (id: string) => get<DocumentVersionItem[]>(`/documents/${id}/versions`),
+  restoreVersion: (id: string, versionId: string) =>
+    post<DocumentItem>(`/documents/${id}/versions/${versionId}/restore`),
   reviewTasks: (query: Record<string, string | number | undefined>) => {
     const params = new URLSearchParams()
     for (const [k, v] of Object.entries(query)) {
@@ -63,6 +102,16 @@ export const documentApi = {
     post<DocumentItem>(`/documents/reviews/tasks/${taskId}/approve`, { reviewComment }),
   reject: (taskId: string, reviewComment: string) =>
     post<DocumentItem>(`/documents/reviews/tasks/${taskId}/reject`, { reviewComment }),
+}
+
+export const categoryApi = {
+  tree: () => get<CategoryNode[]>('/categories/tree'),
+}
+
+export const shareApi = {
+  preview: (code: string) => get<SharePreview>(`/shares/${code}`),
+  access: (code: string, password?: string) =>
+    post<ShareAccessResult>(`/shares/${code}/access`, password ? { password } : {}),
 }
 
 export const searchApi = {
@@ -86,6 +135,17 @@ export const aiApi = {
   renameSession: (id: string, title: string) =>
     patch<ChatSession>(`/ai/sessions/${id}`, { title }),
   removeSession: (id: string) => del<{ message: string }>(`/ai/sessions/${id}`),
+}
+
+export const intakeApi = {
+  analyze: (form: FormData, signal?: AbortSignal) =>
+    request<IntakeAnalyzeResult>('/intake/analyze', {
+      method: 'POST',
+      body: form,
+      signal,
+    }),
+  commit: (body: IntakeCommitRequest) =>
+    post<IntakeCommitResult>('/intake/commit', body),
 }
 
 export const graphApi = {

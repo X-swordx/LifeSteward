@@ -111,7 +111,7 @@ export function textFromParts(parts: KhUIMessage['parts']): string {
 }
 
 /** 评估/改写模型的 JSON 不应出现在回答里 */
-function stripInternalToolJson(text: string): string {
+export function stripInternalToolJson(text: string): string {
   return text
     .split('\n')
     .filter((line) => !isInternalToolJson(line.trim()))
@@ -225,7 +225,6 @@ export function ChatMessageParts({
           items={sources}
           scope={messageId}
           activeIndex={activeCite}
-          onSelect={setActiveCite}
         />
       ) : null}
     </>

@@ -5,9 +5,16 @@ const API_BASE = import.meta.env.VITE_API_BASE || '/api'
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  data?: unknown
+  code?: string
+  constructor(status: number, message: string, data?: unknown) {
     super(message)
     this.status = status
+    this.data = data
+    if (data && typeof data === 'object') {
+      const code = (data as { code?: unknown }).code
+      if (typeof code === 'string') this.code = code
+    }
   }
 }
 
@@ -79,7 +86,11 @@ export async function request<T>(
   const text = await res.text()
   const data = text ? (JSON.parse(text) as unknown) : null
   if (!res.ok) {
-    throw new ApiError(res.status, errorMessage(data, res.statusText || '请求失败'))
+    throw new ApiError(
+      res.status,
+      errorMessage(data, res.statusText || '请求失败'),
+      data,
+    )
   }
   return data as T
 }

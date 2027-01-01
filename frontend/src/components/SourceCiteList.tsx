@@ -8,6 +8,8 @@ import {
 import { Link } from 'react-router-dom'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import rehypeRaw from 'rehype-raw'
+import rehypeSanitize from 'rehype-sanitize'
 import { FileTypeIcon } from './FileTypeIcon'
 
 export interface CiteItem {
@@ -32,19 +34,16 @@ export function focusCite(scope: string, index: number) {
 }
 
 /**
- * 引用卡片停在对话里，展示用到的块摘录。
- * 「查看原文」才开文档，避免点 [n] 就把问答冲掉。
+ * 引用卡片停在对话里，只展示文档标题，点击卡片直达文档详情。
  */
 export function SourceCiteList({
   items,
   scope,
   activeIndex,
-  onSelect,
 }: {
   items: CiteItem[]
   scope: string
   activeIndex?: number | null
-  onSelect?: (index: number) => void
 }) {
   if (!items.length) return null
   return (
@@ -54,38 +53,20 @@ export function SourceCiteList({
         {items.map((s, i) => {
           const index = s.index ?? i + 1
           return (
-            <div
+            <Link
               key={`${s.documentId}-${index}`}
               id={citeAnchorId(scope, index)}
               className={`kh-cite${activeIndex === index ? ' active' : ''}`}
-              onClick={() => onSelect?.(index)}
+              to={`/documents/${s.documentId}`}
+              title={s.documentTitle}
             >
               <FileTypeIcon name={s.documentTitle} size={28} />
               <div className="kh-cite-body">
-                <div className="kh-cite-title" title={s.documentTitle}>
+                <div className="kh-cite-title">
                   [{index}] {s.documentTitle}
                 </div>
-                {s.heading ? (
-                  <div className="kh-cite-heading" title={s.heading}>
-                    {s.heading}
-                  </div>
-                ) : null}
-                {s.excerpt ? (
-                  <div className="kh-cite-meta" title={s.excerpt}>
-                    {s.excerpt}
-                  </div>
-                ) : null}
-                <Link
-                  className="kh-cite-open"
-                  to={`/documents/${s.documentId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  查看原文
-                </Link>
               </div>
-            </div>
+            </Link>
           )
         })}
       </div>
@@ -123,6 +104,7 @@ export function AnswerMarkdown({
     <div className="kh-md">
       <Markdown
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeRaw, rehypeSanitize]}
         components={{
           p: ({ children }) => <p>{wrap(children)}</p>,
           li: ({ children }) => <li>{wrap(children)}</li>,

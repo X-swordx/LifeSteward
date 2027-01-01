@@ -1,22 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   ApartmentOutlined,
   BellOutlined,
-  ClusterOutlined,
-  FileTextOutlined,
+  EditOutlined,
   HomeOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  MessageOutlined,
   ReadOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
   SettingOutlined,
-  TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons'
-import { Avatar, Badge, Dropdown, Layout, Menu, Tag, theme } from 'antd'
+import { Avatar, Dropdown, Tag } from 'antd'
 import type { MenuProps } from 'antd'
 import { authApi, teamApi } from '../api'
 import { clearAuth, updateUser, useAuth } from '../auth'
@@ -24,147 +18,102 @@ import { can, displayName, isAdmin, isReviewer } from '../utils'
 import { BrandLogo } from '../components/BrandLogo'
 import type { TeamItem } from '../types'
 
-const { Header, Sider, Content } = Layout
-
-type MenuItem = NonNullable<MenuProps['items']>[number]
+interface NavItem {
+  key: string
+  label: string
+  icon: ReactNode
+}
 
 export default function AppLayout() {
   const user = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const [collapsed, setCollapsed] = useState(false)
   const [myTeams, setMyTeams] = useState<TeamItem[]>([])
-  const {
-    token: { colorBgContainer },
-  } = theme.useToken()
 
   useEffect(() => {
     authApi.me().then(updateUser).catch(() => undefined)
     teamApi.mine().then(setMyTeams).catch(() => undefined)
   }, [])
 
-  const topKey = useMemo(() => {
-    if (location.pathname.startsWith('/documents') || location.pathname.startsWith('/admin/reviews')) {
+  const activeKey = useMemo(() => {
+    const path = location.pathname
+    if (
+      path.startsWith('/documents') ||
+      path.startsWith('/admin/reviews') ||
+      path.startsWith('/search')
+    ) {
       return '/documents'
     }
-    if (location.pathname.startsWith('/search')) return '/search'
-    if (location.pathname.startsWith('/chat')) return '/chat'
-    if (location.pathname.startsWith('/graph')) return '/graph'
-    if (location.pathname.startsWith('/profile')) return '/profile'
-    if (location.pathname.startsWith('/admin')) return '/admin'
+    if (path.startsWith('/graph')) return '/graph'
+    if (path.startsWith('/intake')) return '/intake'
+    if (path.startsWith('/profile')) return '/profile'
     return '/dashboard'
   }, [location.pathname])
 
-  const topItems = useMemo(() => {
-    const items: MenuItem[] = [
-      { key: '/dashboard', label: '首页大盘', icon: <HomeOutlined /> },
+  const navItems = useMemo(() => {
+    const items: NavItem[] = [
+      { key: '/dashboard', label: '管家', icon: <HomeOutlined /> },
     ]
+    if (can(user, 'document:create')) {
+      items.push({ key: '/intake', label: '录入', icon: <EditOutlined /> })
+    }
     if (can(user, 'document:list')) {
-      items.push({ key: '/documents', label: '文档管理', icon: <FileTextOutlined /> })
+      items.push({ key: '/documents', label: '知识库', icon: <ReadOutlined /> })
     }
     if (can(user, 'search')) {
-      items.push({ key: '/search', label: '文档搜索', icon: <SearchOutlined /> })
-      items.push({ key: '/chat', label: 'AI智能问答', icon: <MessageOutlined /> })
-      items.push({ key: '/graph', label: '知识图谱', icon: <ClusterOutlined /> })
+      items.push({ key: '/graph', label: '图谱', icon: <ApartmentOutlined /> })
     }
     if (can(user, 'profile')) {
-      items.push({ key: '/profile', label: '个人中心', icon: <UserOutlined /> })
-    }
-    if (isAdmin(user)) {
-      items.push({ key: '/admin/users', label: '系统管理', icon: <SettingOutlined /> })
+      items.push({ key: '/profile', label: '我的', icon: <UserOutlined /> })
     }
     return items
   }, [user])
 
-  const side = useMemo(() => {
-    if (topKey === '/documents') {
-      const items: MenuItem[] = [
-        { key: '/documents', icon: <ReadOutlined />, label: '可见文档' },
-        { key: '/documents/new', icon: <FileTextOutlined />, label: '新建文档' },
-      ]
-      if (isReviewer(user)) {
-        items.push({ key: '/admin/reviews', icon: <BellOutlined />, label: '审核工作台' })
-      }
-      return { title: '文档管理', items }
+  const dropdownItems = useMemo<MenuProps['items']>(() => {
+    const items: NonNullable<MenuProps['items']> = []
+    if (can(user, 'profile')) {
+      items.push({ key: 'profile', icon: <UserOutlined />, label: '个人中心' })
     }
-    if (topKey === '/search') {
-      return {
-        title: '文档搜索',
-        items: [{ key: '/search', icon: <SearchOutlined />, label: '全文检索' }],
-      }
+    if (isReviewer(user)) {
+      items.push({ key: 'reviews', icon: <BellOutlined />, label: '审核工作台' })
     }
-    if (topKey === '/chat') {
-      return {
-        title: 'AI智能问答',
-        items: [{ key: '/chat', icon: <MessageOutlined />, label: '知识问答' }],
-      }
+    if (isAdmin(user)) {
+      items.push({ key: 'admin', icon: <SettingOutlined />, label: '系统管理' })
     }
-    if (topKey === '/graph') {
-      return {
-        title: '知识图谱',
-        items: [
-          { key: '/graph', icon: <ApartmentOutlined />, label: '全景图谱' },
-        ],
-      }
-    }
-    if (topKey === '/profile') {
-      return {
-        title: '个人中心',
-        items: [{ key: '/profile', icon: <UserOutlined />, label: '账号资料' }],
-      }
-    }
-    if (topKey === '/admin') {
-      return {
-        title: '系统管理',
-        items: [
-          { key: '/admin/users', icon: <UserOutlined />, label: '用户管理' },
-          { key: '/admin/roles', icon: <SafetyCertificateOutlined />, label: '角色权限' },
-          { key: '/admin/teams', icon: <TeamOutlined />, label: '团队管理' },
-        ],
-      }
-    }
-    return {
-      title: '首页大盘',
-      items: [{ key: '/dashboard', icon: <HomeOutlined />, label: '工作概览' }],
-    }
-  }, [topKey, user])
+    if (items.length) items.push({ type: 'divider' })
+    items.push({ key: 'logout', label: '退出登录' })
+    return items
+  }, [user])
 
   return (
-    <Layout className="kh-root">
-      <Header className="kh-header" style={{ background: colorBgContainer }}>
+    <div className="kh-shell">
+      <header className="kh-header">
         <div className="kh-logo" onClick={() => navigate('/dashboard')}>
-          <BrandLogo />
-          <span className="kh-logo-text">Knowledge Hub</span>
+          <BrandLogo size={30} />
+          <span className="kh-logo-text">LifeSteward</span>
         </div>
-        <Menu
-          className="kh-top-menu"
-          mode="horizontal"
-          selectedKeys={[topKey === '/admin' ? '/admin/users' : topKey]}
-          items={topItems}
-          onClick={({ key }) => navigate(key)}
-        />
+        <nav className="kh-nav">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`kh-nav-item${activeKey === item.key ? ' active' : ''}`}
+              onClick={() => navigate(item.key)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
         <div className="kh-header-right">
-          {isReviewer(user) ? (
-            <Badge size="small" className="kh-bell">
-              <BellOutlined
-                style={{ fontSize: 18, cursor: 'pointer' }}
-                onClick={() => navigate('/admin/reviews')}
-              />
-            </Badge>
-          ) : null}
           <Dropdown
+            trigger={['click']}
             menu={{
-              items: [
-                ...(can(user, 'profile')
-                  ? [
-                      { key: 'profile', label: '个人中心' },
-                      { type: 'divider' as const },
-                    ]
-                  : []),
-                { key: 'logout', label: '退出登录' },
-              ],
+              items: dropdownItems,
               onClick: ({ key }) => {
                 if (key === 'profile') navigate('/profile')
+                if (key === 'reviews') navigate('/admin/reviews')
+                if (key === 'admin') navigate('/admin/users')
                 if (key === 'logout') {
                   authApi.logout().catch(() => undefined)
                   clearAuth()
@@ -173,44 +122,21 @@ export default function AppLayout() {
               },
             }}
           >
-            <div className="kh-user">
-              <Avatar size={28} icon={<UserOutlined />} src={user?.avatar || undefined} />
-              <span>{displayName(user)}</span>
-              {myTeams.slice(0, 2).map((team) => (
-                <Tag key={team.id} style={{ marginInlineEnd: 0 }}>
+            <button type="button" className="kh-user">
+              <Avatar size={30} icon={<UserOutlined />} src={user?.avatar || undefined} />
+              <span className="kh-user-name">{displayName(user)}</span>
+              {myTeams.slice(0, 1).map((team) => (
+                <Tag key={team.id} className="kh-team-tag">
                   {team.teamName}
                 </Tag>
               ))}
-            </div>
+            </button>
           </Dropdown>
         </div>
-      </Header>
-      <Layout>
-        <Sider
-          className="kh-sider"
-          theme="light"
-          width={220}
-          collapsedWidth={64}
-          collapsible
-          collapsed={collapsed}
-          trigger={null}
-        >
-          {!collapsed ? <div className="kh-sider-title">{side.title}</div> : null}
-          <Menu
-            mode="inline"
-            selectedKeys={[location.pathname]}
-            items={side.items}
-            onClick={({ key }) => navigate(key)}
-          />
-          <div className="kh-sider-bottom" onClick={() => setCollapsed((v) => !v)}>
-            {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            {!collapsed ? <span>收起菜单</span> : null}
-          </div>
-        </Sider>
-        <Content className="kh-content">
-          <Outlet />
-        </Content>
-      </Layout>
-    </Layout>
+      </header>
+      <main className="kh-content">
+        <Outlet />
+      </main>
+    </div>
   )
 }

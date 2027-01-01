@@ -24,12 +24,111 @@ export interface PageResult<T> {
   pageSize: number
 }
 
+export type IntakeScope = 'private' | 'team' | 'public'
+export type IntakeAttachmentKind = 'image' | 'file'
+
+export type IntakeLinkPlatform =
+  | 'xiaohongshu'
+  | 'douyin'
+  | 'wechat'
+  | 'bilibili'
+  | 'xiaoyuzhou'
+  | 'juejin'
+  | 'web'
+export type IntakeLinkKind = 'article' | 'video' | 'audio' | 'link'
+export type IntakeLinkStatus = 'ok' | 'failed'
+export type IntakeLinkTranscriptSource = 'subtitle' | 'asr' | 'description' | 'none'
+
+export interface IntakeLink {
+  id: string
+  url: string
+  finalUrl?: string
+  platform: IntakeLinkPlatform
+  platformLabel: string
+  title: string
+  author?: string
+  durationSeconds?: number
+  coverUrl?: string
+  contentKind: IntakeLinkKind
+  status: IntakeLinkStatus
+  error?: string
+  transcriptSource?: IntakeLinkTranscriptSource
+  notice?: string
+}
+
+export interface IntakeDraft {
+  title: string
+  summary?: string
+  content: string
+  tags: string[]
+  corePoints?: string[]
+}
+
+export interface IntakeAttachment {
+  id: string
+  fileName: string
+  fileSize: number
+  fileExtension: string
+  kind: IntakeAttachmentKind
+  status: 'ok' | 'failed'
+  error?: string
+  url?: string | null
+}
+
+export interface IntakeWarning {
+  code: string
+  message: string
+  attachmentId?: string
+  linkId?: string
+}
+
+export interface IntakeAnalyzeResult {
+  analysisId: string
+  status: 'ready' | 'partial' | 'degraded'
+  draft: IntakeDraft
+  attachments: IntakeAttachment[]
+  warnings: IntakeWarning[]
+  links?: IntakeLink[]
+  aiError?: string
+}
+
+export interface IntakeVisibility {
+  scope: IntakeScope
+  teamId?: string
+}
+
+export interface IntakeCommitRequest {
+  analysisId: string
+  draft: IntakeDraft
+  visibility: IntakeVisibility
+  action: 'draft' | 'submit'
+}
+
+export interface IntakeCommitResult {
+  documentId: string
+  status: number
+  statusLabel: string
+  title: string
+  visibility: IntakeVisibility
+  attachments: DocumentAttachment[]
+}
+
+export interface DocumentAttachment {
+  id: string
+  fileName: string
+  fileUrl?: string | null
+  fileSize?: number | null
+  fileExtension?: string | null
+  kind?: IntakeAttachmentKind | string
+}
+
 export interface DocumentItem {
   id: string
   title: string
   summary?: string | null
   content?: string
   categoryId?: string | null
+  categoryName?: string | null
   teamId?: string | null
   authorId?: string | null
   tags?: string | null
@@ -37,11 +136,73 @@ export interface DocumentItem {
   isPublic: boolean
   viewCount?: number
   likeCount?: number
+  favouriteCount?: number
+  commentCount?: number
+  liked?: boolean
+  favorited?: boolean
   wordCount?: number
   publishTime?: string | null
   createdAt?: string
   updatedAt?: string
   remark?: string | null
+  fileUrl?: string | null
+  fileName?: string | null
+  fileSize?: number | null
+  fileExtension?: string | null
+  attachments?: DocumentAttachment[]
+}
+
+export interface CategoryNode {
+  id: string
+  name: string
+  parentId?: string
+  sort?: number
+  description?: string | null
+  children?: CategoryNode[]
+}
+
+export interface CommentItem {
+  id: string
+  documentId: string
+  userId: string
+  userName: string
+  content: string
+  parentId?: string | null
+  createdAt: string
+}
+
+export interface ShareItem {
+  id: string
+  documentId: string
+  code: string
+  needPassword: boolean
+  expireAt?: string | null
+  createdAt: string
+}
+
+export interface DocumentVersionItem {
+  id: string
+  documentId: string
+  version: number
+  title: string
+  content: string
+  summary?: string | null
+  createBy?: string | null
+  createdAt: string
+}
+
+export interface SharePreview {
+  code: string
+  title: string
+  needPassword: boolean
+  expireAt?: string | null
+}
+
+export interface ShareAccessResult {
+  title: string
+  summary?: string | null
+  content: string
+  expireAt?: string | null
 }
 
 export interface SearchHit {
@@ -207,6 +368,7 @@ export interface TeamTreeNode extends TeamItem {
 export interface ReviewTask {
   id: string
   documentId: string
+  documentTitle?: string | null
   reviewerId?: string | null
   reviewerName?: string | null
   reviewResult?: number | null

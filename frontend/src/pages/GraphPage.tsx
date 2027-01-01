@@ -33,7 +33,13 @@ const emptyOverview: GraphOverview = {
   entityTypes: [],
 }
 
-export default function GraphPage() {
+export default function GraphPage({
+  embedded = false,
+  keyword: externalKeyword,
+}: {
+  embedded?: boolean
+  keyword?: string
+} = {}) {
   const navigate = useNavigate()
   const [keyword, setKeyword] = useState('')
   const [entityType, setEntityType] = useState<string>()
@@ -44,6 +50,33 @@ export default function GraphPage() {
   const [pickerKey, setPickerKey] = useState(0)
   const [selected, setSelected] = useState<GraphViewNode | null>(null)
   const chartRef = useRef<GraphChartHandle | null>(null)
+  const requestSeqRef = useRef(0)
+
+  /** 把自然语言问题拆成候选关键词，供内嵌图谱兜底检索 */
+  function extractGraphTerms(text: string): string[] {
+    const SegmenterCtor = (
+      Intl as unknown as {
+        Segmenter?: new (
+          locale: string,
+          options: { granularity: string },
+        ) => { segment(input: string): Iterable<{ segment: string; isWordLike?: boolean }> }
+      }
+    ).Segmenter
+    const terms: string[] = []
+    if (SegmenterCtor) {
+      const segmenter = new SegmenterCtor('zh-CN', { granularity: 'word' })
+      for (const part of segmenter.segment(text)) {
+        if (part.isWordLike && part.segment.length >= 2) terms.push(part.segment)
+      }
+    }
+    const cleaned = text.replace(/[？?！!。，,、\s]+/g, ' ').trim()
+    if (cleaned && !terms.length) {
+      for (const part of cleaned.split(' ')) {
+        if (part.length >= 2) terms.push(part)
+      }
+    }
+    return [...new Set(terms)].slice(0, 5)
+  }
 
   async function load(next?: {
     keyword?: string
@@ -51,29 +84,124 @@ export default function GraphPage() {
     from?: string | null
     to?: string | null
   }) {
+    const seq = ++requestSeqRef.current
+    const kw = (next?.keyword ?? keyword).trim()
     setLoading(true)
     try {
-      const res = await graphApi.overview({
-        keyword: (next?.keyword ?? keyword).trim() || undefined,
+      let res = await graphApi.overview({
+        keyword: kw || undefined,
         entityType: (next && 'entityType' in next ? next.entityType : entityType) || undefined,
         from: (next && 'from' in next ? next.from : from) || undefined,
         to: (next && 'to' in next ? next.to : to) || undefined,
         docLimit: 24,
       })
+      if (seq !== requestSeqRef.current) return
+      if (embedded && kw && res.nodes.length === 0) {
+        for (const term of extractGraphTerms(kw)) {
+          if (term === kw) continue
+          const alt = await graphApi.overview({ keyword: term, docLimit: 24 })
+          if (seq !== requestSeqRef.current) return
+          if (alt.nodes.length) {
+            res = alt
+            break
+          }
+        }
+      }
       setData(res)
       setSelected(null)
     } catch (error) {
+      if (seq !== requestSeqRef.current) return
       message.error(error instanceof ApiError ? error.message : '图谱加载失败')
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    void load()
-  }, [])
+    if (embedded) {
+      setKeyword(externalKeyword ?? '')
+      void load({ keyword: externalKeyword ?? '', entityType: null, from: null, to: null })
+    } else {
+      void load()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, externalKeyword])
 
   const typeOptions = data.entityTypes.map((t) => ({ value: t, label: t }))
+
+  if (embedded) {
+    return (
+      <div className="kh-graph-embed">
+        <div className="kh-graph-canvas">
+          {data.nodes.length ? (
+            <ForceGraph
+              nodes={data.nodes}
+              edges={data.edges}
+              chartRef={chartRef}
+              onNodeClick={(node) => setSelected(node)}
+            />
+          ) : (
+            <div className="kh-graph-empty">
+              {loading ? (
+                <Spin />
+              ) : (
+                <Empty description="暂无与这个问题相关的图谱节点" />
+              )}
+            </div>
+          )}
+          {loading && data.nodes.length ? (
+            <div className="kh-graph-loading">
+              <Spin />
+            </div>
+          ) : null}
+          <div className="kh-graph-legend">
+            <span>
+              <i style={{ background: '#0F766E' }} /> 文档
+            </span>
+            <span>
+              <i style={{ background: '#047857' }} /> 知识点
+            </span>
+            <span>
+              <i style={{ background: '#C2410C' }} /> 人物
+            </span>
+            <span>
+              <i style={{ background: '#0D9488' }} /> 组织
+            </span>
+            <span>
+              <i style={{ background: '#7C3AED' }} /> 标签
+            </span>
+          </div>
+          <div className="kh-graph-zoom">
+            <Button size="small" icon={<PlusOutlined />} onClick={() => chartRef.current?.zoomIn()} />
+            <Button size="small" icon={<MinusOutlined />} onClick={() => chartRef.current?.zoomOut()} />
+            <Button size="small" icon={<CompressOutlined />} onClick={() => chartRef.current?.reset()} />
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} />
+          </div>
+          {selected ? (
+            <div className="kh-graph-embed-info">
+              <div className="kh-graph-embed-name">{selected.name}</div>
+              <div className="kh-graph-embed-kind">
+                {selected.kind === 'document'
+                  ? '文档'
+                  : selected.kind === 'tag'
+                    ? '标签'
+                    : selected.type || '知识点'}
+              </div>
+              {selected.documentId ? (
+                <Button
+                  type="primary"
+                  size="small"
+                  onClick={() => navigate(`/documents/${selected.documentId}`)}
+                >
+                  打开文档
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="kh-graph-layout">
@@ -102,8 +230,9 @@ export default function GraphPage() {
           <DatePicker.RangePicker
             key={pickerKey}
             onChange={(dates) => {
-              setFrom(dates?.[0]?.toISOString())
-              setTo(dates?.[1]?.toISOString())
+              // 按本地自然日取边界：开始日 00:00:00.000，结束日 23:59:59.999
+              setFrom(dates?.[0]?.startOf('day').toISOString())
+              setTo(dates?.[1]?.endOf('day').toISOString())
             }}
           />
           <Button

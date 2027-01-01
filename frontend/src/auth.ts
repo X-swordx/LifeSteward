@@ -55,6 +55,11 @@ export function clearAuth() {
   localStorage.removeItem(ACCESS_KEY)
   localStorage.removeItem(REFRESH_KEY)
   localStorage.removeItem(USER_KEY)
+  try {
+    sessionStorage.removeItem('kh_h5_intake_state')
+  } catch {
+    /* ignore */
+  }
   currentUser = null
   emit()
 }

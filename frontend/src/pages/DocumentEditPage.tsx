@@ -6,6 +6,7 @@ import { ApiError } from '../api/client'
 import type { DocumentItem, TeamItem } from '../types'
 import { useAuth } from '../auth'
 import { canWriteDocument, flattenTeams, isAdmin } from '../utils'
+import { KnowledgeTabs } from '../components/KnowledgeTabs'
 
 export default function DocumentEditPage() {
   const { id } = useParams()
@@ -87,6 +88,7 @@ export default function DocumentEditPage() {
 
   return (
     <div className="kh-page">
+      <KnowledgeTabs active={isNew ? 'new' : 'list'} />
       <h2 style={{ marginTop: 0 }}>{isNew ? '新建文档' : '编辑文档'}</h2>
       <p className="kh-access-hint">
         公开：所有登录用户可见。指定团队：发布后团队成员可见。都不选：仅自己可见。

@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { useAuth } from './auth'
 import AppLayout from './layouts/AppLayout'
@@ -15,12 +15,60 @@ import UsersPage from './pages/admin/UsersPage'
 import RolesPage from './pages/admin/RolesPage'
 import TeamsPage from './pages/admin/TeamsPage'
 import ReviewsPage from './pages/admin/ReviewsPage'
+import PublicSharePage from './pages/PublicSharePage'
+import IntakePage from './pages/IntakePage'
+import IntakeWorkspacePage from './pages/IntakeWorkspacePage'
+import {
+  buildLoginUrl,
+  defaultLandingPath,
+  isMobileViewport,
+  sanitizeRedirect,
+} from './h5/navigation'
 import { can, isAdmin, isReviewer } from './utils'
 
 function Guard({ children }: { children: ReactNode }) {
   const user = useAuth()
   if (!user) return <Navigate to="/login" replace />
   return children
+}
+
+function H5Guard({ children }: { children: ReactNode }) {
+  const user = useAuth()
+  const location = useLocation()
+  if (!user) {
+    return (
+      <Navigate
+        to={buildLoginUrl(location.pathname, location.search)}
+        replace
+      />
+    )
+  }
+  return children
+}
+
+function LoginRoute() {
+  const user = useAuth()
+  const location = useLocation()
+  if (user) {
+    const params = new URLSearchParams(location.search)
+    const target = sanitizeRedirect(params.get('redirect')) ?? defaultLandingPath()
+    return <Navigate to={target} replace />
+  }
+  return <LoginPage />
+}
+
+function RootIndex() {
+  return <Navigate to={defaultLandingPath()} replace />
+}
+
+function DesktopShell() {
+  // 移动端只保留 /m：刷新 PC 路由或根路径时直接回到 /m，由 H5Guard 处理登录回跳
+  if (isMobileViewport()) return <Navigate to="/m" replace />
+  return (
+    <Guard>
+      <AppLayout />
+    </Guard>
+  )
 }
 
 function Perm({ code, children }: { code: string; children: ReactNode }) {
@@ -33,22 +81,35 @@ export default function App() {
   const user = useAuth()
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <LoginPage />} />
+      <Route path="/login" element={<LoginRoute />} />
+      <Route path="/share/:code" element={<PublicSharePage />} />
+      <Route
+        path="/m"
+        element={
+          <H5Guard>
+            <IntakePage />
+          </H5Guard>
+        }
+      />
       <Route
         path="/"
-        element={
-          <Guard>
-            <AppLayout />
-          </Guard>
-        }
+        element={<DesktopShell />}
       >
-        <Route index element={<Navigate to="/dashboard" replace />} />
+        <Route index element={<RootIndex />} />
         <Route path="dashboard" element={<DashboardPage />} />
         <Route
           path="documents"
           element={
             <Perm code="document:list">
               <DocumentsPage />
+            </Perm>
+          }
+        />
+        <Route
+          path="intake"
+          element={
+            <Perm code="document:create">
+              <IntakeWorkspacePage />
             </Perm>
           }
         />
@@ -125,7 +186,7 @@ export default function App() {
           element={isReviewer(user) ? <ReviewsPage /> : <Navigate to="/dashboard" replace />}
         />
       </Route>
-      <Route path="*" element={<Navigate to={user ? '/dashboard' : '/login'} replace />} />
+      <Route path="*" element={<Navigate to={user ? defaultLandingPath() : '/login'} replace />} />
     </Routes>
   )
 }

@@ -18,11 +18,11 @@ interface Props {
 }
 
 const CATEGORIES = [
-  { name: '文档', itemStyle: { color: '#1677ff' } },
-  { name: '知识点', itemStyle: { color: '#52c41a' } },
-  { name: '人物', itemStyle: { color: '#fa8c16' } },
-  { name: '组织', itemStyle: { color: '#13c2c2' } },
-  { name: '标签', itemStyle: { color: '#722ed1' } },
+  { name: '文档', itemStyle: { color: '#0F766E' } },
+  { name: '知识点', itemStyle: { color: '#047857' } },
+  { name: '人物', itemStyle: { color: '#C2410C' } },
+  { name: '组织', itemStyle: { color: '#0D9488' } },
+  { name: '标签', itemStyle: { color: '#7C3AED' } },
 ] as const
 
 function categoryIndex(node: GraphViewNode) {
@@ -57,12 +57,12 @@ function kindLabel(node: GraphViewNode) {
 
 function edgeLineStyle(kind: GraphViewEdge['kind']) {
   if (kind === 'mentions') {
-    return { color: '#1677ff', width: 1.8, type: 'solid' as const, curveness: 0.24, opacity: 0.9 }
+    return { color: '#0F766E', width: 1.8, type: 'solid' as const, curveness: 0.24, opacity: 0.9 }
   }
   if (kind === 'related') {
-    return { color: '#8c8c8c', width: 1.3, type: 'dashed' as const, curveness: 0.28, opacity: 0.85 }
+    return { color: '#64748B', width: 1.3, type: 'dashed' as const, curveness: 0.28, opacity: 0.85 }
   }
-  return { color: '#722ed1', width: 1.3, type: 'dashed' as const, curveness: 0.2, opacity: 0.8 }
+  return { color: '#7C3AED', width: 1.3, type: 'dashed' as const, curveness: 0.2, opacity: 0.8 }
 }
 
 function changeZoom(chart: ECharts | null, factor: number) {
@@ -83,7 +83,7 @@ function bindHandle(chartRef: Props['chartRef'], chart: ECharts) {
       const url = chart.getDataURL({
         type: 'png',
         pixelRatio: 2,
-        backgroundColor: '#fafafa',
+        backgroundColor: '#FAF9F6',
       })
       const a = document.createElement('a')
       a.href = url
@@ -130,9 +130,9 @@ function buildOption(
         const node = nodes.find((n) => n.id === params.data?.id)
         if (!node) return params.data?.name ?? ''
         const desc = node.description
-          ? `<div style="color:#8c8c8c;margin-top:4px;max-width:280px;white-space:normal">${node.description}</div>`
+          ? `<div style="color:#64748B;margin-top:4px;max-width:280px;white-space:normal">${node.description}</div>`
           : ''
-        return `<div style="padding:4px 2px"><b>${node.name}</b><div style="color:#1677ff;margin-top:4px">${kindLabel(node)}</div>${desc}</div>`
+        return `<div style="padding:4px 2px"><b>${node.name}</b><div style="color:#0F766E;margin-top:4px">${kindLabel(node)}</div>${desc}</div>`
       },
     },
     series: [
@@ -158,7 +158,7 @@ function buildOption(
             show: true,
             position: 'bottom' as const,
             distance: 8,
-            color: '#434343',
+            color: '#1F2937',
             fontSize: node.kind === 'document' ? (compact ? 13 : 12) : compact ? 12 : 11,
             fontWeight: node.kind === 'document' ? 600 : 400,
             formatter: () => shortName(node.name),
@@ -314,7 +314,7 @@ export function EntityTypePie({ items }: PieProps) {
           center: ['50%', '50%'],
           avoidLabelOverlap: true,
           itemStyle: { borderColor: '#fff', borderWidth: 2 },
-          label: { fontSize: 11, color: '#595959' },
+          label: { fontSize: 11, color: '#475569' },
           data,
         },
       ],

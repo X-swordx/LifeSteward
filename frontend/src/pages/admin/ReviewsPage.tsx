@@ -5,6 +5,7 @@ import { documentApi } from '../../api'
 import { ApiError } from '../../api/client'
 import type { ReviewTask } from '../../types'
 import { formatTime } from '../../utils'
+import { KnowledgeTabs } from '../../components/KnowledgeTabs'
 
 export default function ReviewsPage() {
   const [status, setStatus] = useState<'pending' | 'approved' | 'rejected'>('pending')
@@ -36,6 +37,7 @@ export default function ReviewsPage() {
 
   return (
     <div className="kh-page">
+      <KnowledgeTabs active="review" />
       <Space style={{ marginBottom: 16 }}>
         <Select
           value={status}
@@ -58,7 +60,9 @@ export default function ReviewsPage() {
           {
             title: '文档',
             dataIndex: 'documentId',
-            render: (id: string) => <Link to={`/documents/${id}`}>{id}</Link>,
+            render: (id: string, row: ReviewTask) => (
+              <Link to={`/documents/${id}`}>{row.documentTitle || id}</Link>
+            ),
           },
           {
             title: '结果',
