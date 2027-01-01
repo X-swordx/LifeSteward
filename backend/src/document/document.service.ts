@@ -235,6 +235,27 @@ export class DocumentService {
       actor,
     );
 
+    // 原文件信息落在 Mongo 正文文档上（Postgres 无对应列，避免改表）；
+    // 写失败只告警，不影响已创建成功的文档。
+    try {
+      await this.contentModel.updateOne(
+        { documentId: created.id, deleted: false },
+        {
+          $set: {
+            fileUrl,
+            fileName: originalFilename,
+            fileSize: file.size,
+            fileExtension: extension,
+          },
+        },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `原文件元数据写入失败（不影响文档创建）：documentId=${created.id}, ${message}`,
+      );
+    }
+
     const previewLen = Math.min(200, parsedContent.length);
     this.logger.log(
       `文件解析并创建文档成功：documentId=${created.id}, title=${title}, ext=${extension}, chars=${parsedContent.length}, fileUrl=${fileUrl}`,
@@ -287,6 +308,12 @@ export class DocumentService {
     if (query.title) {
       qb.andWhere('doc.title ILIKE :title', { title: `%${query.title}%` });
     }
+    if (query.tag?.trim()) {
+      const tag = query.tag.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      qb.andWhere('doc.tags ~* :tagPattern', {
+        tagPattern: `(^|[,，])\\s*${tag}\\s*([,，]|$)`,
+      });
+    }
     if (query.categoryId) {
       qb.andWhere('doc.categoryId = :categoryId', { categoryId: query.categoryId });
     }
@@ -329,6 +356,47 @@ export class DocumentService {
   }
 
   /**
+   * 列出当前用户可见文档中出现过的标签（去重、排序）
+   */
+  async listTags(user?: AuthUser): Promise<string[]> {
+    const qb = this.em
+      .createQueryBuilder(DocumentEntity, 'doc')
+      .select('doc.tags', 'tags')
+      .where('doc.deleted = :deleted', { deleted: false })
+      .andWhere('doc.tags IS NOT NULL');
+
+    if (user) {
+      const scope = accessFromUser(user);
+      if (!scope.unrestricted) {
+        const readable = [
+          'doc.authorId = :accessUserId',
+          'doc.status = :accessPublished AND doc.isPublic = true',
+        ];
+        if (scope.teamIds.length) {
+          readable.push(
+            'doc.status = :accessPublished AND doc.teamId IN (:...accessTeamIds)',
+          );
+        }
+        qb.andWhere(`(${readable.join(' OR ')})`, {
+          accessUserId: scope.userId,
+          accessPublished: DocumentStatus.Published,
+          accessTeamIds: scope.teamIds,
+        });
+      }
+    }
+
+    const rows = await qb.getRawMany<{ tags: string }>();
+    const tags = new Set<string>();
+    for (const row of rows) {
+      for (const part of (row.tags ?? '').split(/[,，]/)) {
+        const tag = part.trim();
+        if (tag) tags.add(tag);
+      }
+    }
+    return [...tags].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }
+
+  /**
     * 查询文档详情
     * @param withContent 是否附带 Mongo 正文，默认 true
     */
@@ -351,7 +419,55 @@ export class DocumentService {
     return Object.assign({}, doc, {
       categoryName,
       content: contentDoc?.content ?? '',
+      fileUrl: contentDoc?.fileUrl ?? null,
+      fileName: contentDoc?.fileName ?? null,
+      fileSize: contentDoc?.fileSize ?? null,
+      fileExtension: contentDoc?.fileExtension ?? null,
+      attachments: contentDoc?.attachments ?? [],
     });
+  }
+
+  /**
+   * 把一次智能录入的全部附件写入 Mongo 正文文档，
+   * 并兼容写入首个成功附件到原有单文件字段。
+   *
+   * 找不到正文时抛错，由调用方决定回滚刚创建的文档。
+   */
+  async saveAttachments(
+    documentId: string,
+    attachments: Array<{
+      id: string;
+      fileName: string;
+      fileUrl: string | null;
+      fileSize: number;
+      fileExtension: string;
+      kind: 'image' | 'file';
+    }>,
+    primaryAttachment?: {
+      fileName: string;
+      fileUrl: string | null;
+      fileSize: number;
+      fileExtension: string;
+    } | null,
+  ): Promise<void> {
+    const primary = primaryAttachment ?? attachments[0] ?? null;
+    const result = await this.contentModel.updateOne(
+      { documentId, deleted: false },
+      {
+        $set: {
+          attachments,
+          fileUrl: primary?.fileUrl ?? null,
+          fileName: primary?.fileName ?? null,
+          fileSize: primary?.fileSize ?? null,
+          fileExtension: primary?.fileExtension ?? null,
+        },
+      },
+    );
+    if (result.matchedCount === 0) {
+      throw new BadRequestException(
+        `Document content for ${documentId} not found`,
+      );
+    }
   }
 
   /**
@@ -372,6 +488,10 @@ export class DocumentService {
     const oldStatus = doc.status;
     const oldIsPublic = doc.isPublic;
     const oldTeamId = doc.teamId ?? null;
+    const oldTitle = doc.title;
+    const oldSummary = doc.summary ?? null;
+    const oldCategoryId = doc.categoryId ?? null;
+    const oldTags = doc.tags ?? null;
 
     // —— 状态与编辑权限（待审核中不可改正文）——
     if (doc.status === DocumentStatus.PendingReview) {
@@ -487,12 +607,19 @@ export class DocumentService {
       saved.isPublic !== oldIsPublic ||
       (saved.teamId ?? null) !== oldTeamId;
 
+    const metadataChanged =
+      saved.title !== oldTitle ||
+      (saved.summary ?? null) !== oldSummary ||
+      (saved.categoryId ?? null) !== oldCategoryId ||
+      (saved.tags ?? null) !== oldTags;
+
     await this.syncPipelineAfterUpdate(
       saved,
       oldStatus,
       saved.status,
       contentChanged,
       visibilityChanged,
+      metadataChanged,
     );
 
     return { ...saved, content: finalContent };
@@ -663,6 +790,8 @@ export class DocumentService {
    * - Published → 非 Published：立即清索引
    * - 仍为 Published 且正文变化：免审模式立即全量重建；
    *   需审模式等再次提审 / 通过
+   * - 仍为 Published 且元数据变化：增量更新三套索引的元数据字段
+   *   （若已因正文变化触发全量重建则跳过）
    * - 仍为 Published 且可见性变化：只补三套索引的可见性字段，
    *   不重跑 embedding / 抽实体（本文档未重建索引时尤其必要）
    */
@@ -672,6 +801,7 @@ export class DocumentService {
     newStatus: DocumentStatus,
     contentChanged: boolean,
     visibilityChanged: boolean,
+    metadataChanged: boolean,
   ) {
     const wasPublished = oldStatus === DocumentStatus.Published;
     const isPublished = newStatus === DocumentStatus.Published;
@@ -685,6 +815,17 @@ export class DocumentService {
       if (!this.reviewService.isRequireApproval()) {
         await this.safePublish(doc);
         return;
+      }
+    }
+
+    if (isPublished && metadataChanged) {
+      try {
+        await this.pipeline.updateMetadata(doc);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `元数据同步失败（不影响文档保存）：documentId=${doc.id}, ${message}`,
+        );
       }
     }
 

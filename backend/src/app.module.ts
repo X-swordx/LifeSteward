@@ -25,6 +25,7 @@ import { StorageModule } from './storage/storage.module.js';
 import { SearchModule } from './search/search.module.js';
 import { GraphModule } from './graph/graph.module.js';
 import { AiModule } from './ai/ai.module.js';
+import { IntakeModule } from './intake/intake.module.js';
 import { AiSessionEntity } from './ai/entities/ai-session.entity.js';
 import { AiMessageEntity } from './ai/entities/ai-message.entity.js';
 import { CategoryEntity } from './document/entities/category.entity.js';
@@ -122,6 +123,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     SearchModule,
     GraphModule,
     AiModule,
+    IntakeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -186,6 +186,37 @@ export class PipelineOrchestrator {
     ]);
   }
 
+  /**
+   * 已发布文档改标题 / 摘要 / 分类 / 标签：增量同步三套索引的元数据字段，
+   * 不重跑分块 / embedding / 抽实体。
+   *
+   * 三个 updateMetadata 都在内部 catch，Promise.all 不会因单个索引故障中断。
+   */
+  async updateMetadata(doc: DocumentEntity): Promise<void> {
+    const meta = {
+      title: doc.title,
+      summary: doc.summary ?? null,
+      categoryId: doc.categoryId ?? null,
+      tags: doc.tags ?? null,
+      updatedAt: this.toIsoDate(doc.updatedAt) ?? new Date().toISOString(),
+    };
+    this.logger.log(`同步元数据：documentId=${doc.id}, title=${doc.title}`);
+    await Promise.all([
+      this.searchIndex.updateMetadata(doc.id, meta),
+      this.vectorIndex.updateMetadata(doc.id, {
+        title: meta.title,
+        categoryId: meta.categoryId,
+      }),
+      this.graphBuild.updateMetadata(doc.id, {
+        title: meta.title,
+        summary: meta.summary,
+        categoryId: meta.categoryId,
+        tags: meta.tags ?? '',
+        updatedAt: meta.updatedAt,
+      }),
+    ]);
+  }
+
   private async loadDocumentsByIds(
     documentIds: string[],
   ): Promise<PipelineDocument[]> {

@@ -368,6 +368,48 @@ describe('VectorIndexService 块级 ACL', () => {
     expect(knnSpy).toHaveBeenCalledWith([0.1], 10, scope);
   });
 
+  it('updateMetadata：按 document_id 更新 document_title / category_id', async () => {
+    const updateByQuery = vi.fn().mockResolvedValue({ updated: 3 });
+    const { service } = createService({
+      es: { search: vi.fn(), updateByQuery },
+    });
+
+    await service.updateMetadata('doc-1', {
+      title: '新标题',
+      categoryId: 'cat-1',
+    });
+
+    expect(updateByQuery).toHaveBeenCalledWith({
+      index: 'kh_chunk',
+      refresh: true,
+      query: { term: { document_id: 'doc-1' } },
+      script: {
+        source:
+          'ctx._source.document_title = params.document_title; ' +
+          'ctx._source.category_id = params.category_id;',
+        params: {
+          document_title: '新标题',
+          category_id: 'cat-1',
+        },
+      },
+    });
+  });
+
+  it('updateMetadata：失败只 warn 不抛出；ES 不可用直接跳过', async () => {
+    const updateByQuery = vi.fn().mockRejectedValue(new Error('es down'));
+    const { service } = createService({
+      es: { search: vi.fn(), updateByQuery },
+    });
+
+    await expect(
+      service.updateMetadata('doc-1', { title: 't', categoryId: null }),
+    ).resolves.toBeUndefined();
+
+    (service as unknown as { es: unknown }).es = null;
+    await service.updateMetadata('doc-1', { title: 't', categoryId: null });
+    expect(updateByQuery).toHaveBeenCalledTimes(1);
+  });
+
   it('ensureVisibilityMapping：putMapping 补 is_public / author_id / team_id', async () => {
     const putMapping = vi.fn().mockResolvedValue(undefined);
     const { service } = createService({

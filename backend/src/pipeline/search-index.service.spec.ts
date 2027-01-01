@@ -82,6 +82,7 @@ describe('SearchIndexService.searchDocuments', () => {
       multi_match: {
         query: '年假',
         fields: ['title^3', 'summary^2', 'content'],
+        operator: 'and',
       },
     });
     expect(query.bool.filter?.[0]).toEqual({
@@ -202,6 +203,73 @@ describe('SearchIndexService.updateVisibility', () => {
       authorId: null,
     });
     expect(es.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('SearchIndexService.updateMetadata', () => {
+  it('只更新标题 / 摘要 / 分类 / 标签 / 更新时间', async () => {
+    const { service, es } = createService();
+
+    await service.updateMetadata('doc-1', {
+      title: '新标题',
+      summary: '新摘要',
+      categoryId: 'cat-1',
+      tags: 'a,b',
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    });
+
+    expect(es.update).toHaveBeenCalledWith({
+      index: 'kh_document',
+      id: 'doc-1',
+      doc: {
+        title: '新标题',
+        summary: '新摘要',
+        categoryId: 'cat-1',
+        tags: 'a,b',
+        updatedAt: '2026-12-27T00:00:00.000Z',
+      },
+      refresh: true,
+    });
+  });
+
+  it('未传 updatedAt 时不覆盖索引里的更新时间', async () => {
+    const { service, es } = createService();
+
+    await service.updateMetadata('doc-1', {
+      title: '新标题',
+      summary: null,
+      categoryId: null,
+      tags: null,
+    });
+
+    expect(es.update.mock.calls[0]![0]).not.toHaveProperty('doc.updatedAt');
+  });
+
+  it('文档不在索引（404）只 warn，不抛错；ES 不可用直接跳过', async () => {
+    const { service, es } = createService();
+    es.update.mockRejectedValueOnce(
+      Object.assign(new Error('not found'), {
+        meta: { statusCode: 404 },
+      }),
+    );
+
+    await expect(
+      service.updateMetadata('doc-1', {
+        title: 't',
+        summary: null,
+        categoryId: null,
+        tags: null,
+      }),
+    ).resolves.toBeUndefined();
+
+    (service as unknown as { es: unknown }).es = null;
+    await service.updateMetadata('doc-1', {
+      title: 't',
+      summary: null,
+      categoryId: null,
+      tags: null,
+    });
+    expect(es.update).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -8,6 +8,7 @@ import type { Repository } from 'typeorm';
 import { RoleCode } from '../common/constants/roles.js';
 import { RoleService } from './role.service.js';
 import { RoleEntity } from './entities/role.entity.js';
+import type { RolePermissionEntity } from './entities/role-permission.entity.js';
 import type { UserRoleEntity } from './entities/user-role.entity.js';
 
 function makeRole(overrides: Partial<RoleEntity> = {}): RoleEntity {
@@ -32,13 +33,17 @@ function createService() {
   const userRoleRepo = {
     count: vi.fn(),
   };
+  const rolePermissionRepo = {
+    delete: vi.fn(async () => ({ affected: 0 })),
+  };
 
   const service = new RoleService(
     roleRepo as unknown as Repository<RoleEntity>,
     userRoleRepo as unknown as Repository<UserRoleEntity>,
+    rolePermissionRepo as unknown as Repository<RolePermissionEntity>,
   );
 
-  return { service, roleRepo, userRoleRepo };
+  return { service, roleRepo, userRoleRepo, rolePermissionRepo };
 }
 
 describe('RoleService', () => {
@@ -136,8 +141,9 @@ describe('RoleService', () => {
     expect(roleRepo.save).toHaveBeenCalled();
   });
 
-  it('delete：仍有关联用户 → 400；无关联则 remove', async () => {
-    const { service, roleRepo, userRoleRepo } = createService();
+  it('delete：仍有关联用户 → 400；无关联则先清权限绑定再 remove', async () => {
+    const { service, roleRepo, userRoleRepo, rolePermissionRepo } =
+      createService();
     roleRepo.findOne.mockResolvedValue(makeRole({ roleCode: 'ROLE_EDITOR' }));
     userRoleRepo.count.mockResolvedValue(2);
 
@@ -147,11 +153,13 @@ describe('RoleService', () => {
     await expect(service.delete('20001')).rejects.toThrow(
       '角色仍有关联用户，无法删除',
     );
+    expect(rolePermissionRepo.delete).not.toHaveBeenCalled();
     expect(roleRepo.remove).not.toHaveBeenCalled();
 
     roleRepo.findOne.mockResolvedValue(makeRole({ roleCode: 'ROLE_EDITOR' }));
     userRoleRepo.count.mockResolvedValueOnce(0);
     await service.delete('20001');
+    expect(rolePermissionRepo.delete).toHaveBeenCalledWith({ roleId: '20001' });
     expect(roleRepo.remove).toHaveBeenCalledWith(
       expect.objectContaining({ id: '20001' }),
     );

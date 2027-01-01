@@ -8,6 +8,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { nextSnowflakeId } from '../common/snowflake-id.js';
 import { RoleEntity } from './entities/role.entity.js';
+import { RolePermissionEntity } from './entities/role-permission.entity.js';
 import { UserRoleEntity } from './entities/user-role.entity.js';
 import { CreateRoleDto, UpdateRoleDto } from './dto/extra.dto.js';
 
@@ -18,6 +19,8 @@ export class RoleService {
     private readonly roleRepo: Repository<RoleEntity>,
     @InjectRepository(UserRoleEntity)
     private readonly userRoleRepo: Repository<UserRoleEntity>,
+    @InjectRepository(RolePermissionEntity)
+    private readonly rolePermissionRepo: Repository<RolePermissionEntity>,
   ) {}
 
   /** 列表只返回启用角色，且不暴露 status */
@@ -75,13 +78,14 @@ export class RoleService {
     return this.roleRepo.save(role);
   }
 
-  /** 仍有用户关联的角色禁止删除，避免悬空 role_id */
+  /** 仍有用户关联的角色禁止删除，避免悬空 role_id；权限绑定随角色一并清理 */
   async delete(id: string): Promise<void> {
     const role = await this.getById(id);
     const bound = await this.userRoleRepo.count({ where: { roleId: id } });
     if (bound > 0) {
       throw new BadRequestException('角色仍有关联用户，无法删除');
     }
+    await this.rolePermissionRepo.delete({ roleId: id });
     await this.roleRepo.remove(role);
   }
 }

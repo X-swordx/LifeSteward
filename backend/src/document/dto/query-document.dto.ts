@@ -13,6 +13,11 @@ export class QueryDocumentDto {
   @IsString()
   title?: string;
 
+  /** 标签（精确匹配逗号分隔标签中的某一项） */
+  @IsOptional()
+  @IsString()
+  tag?: string;
+
   /** 分类 ID */
   @IsOptional()
   @IsString()

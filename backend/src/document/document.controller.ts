@@ -101,6 +101,13 @@ export class DocumentController {
     return this.documentService.findAll(query, user);
   }
 
+  /** 当前用户可见文档的标签列表（标签筛选下拉框用） */
+  @Get('tags')
+  @RequirePermission(PermissionCode.documentList)
+  listTags(@CurrentUser() user: AuthUser) {
+    return this.documentService.listTags(user);
+  }
+
   /**
    * 发布是幂等动作：重复发布 = 重建索引，所以用 PUT 而不是 PATCH。
    * 返回 200（Nest 默认），不是 201。

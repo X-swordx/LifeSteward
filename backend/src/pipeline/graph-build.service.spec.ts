@@ -146,6 +146,43 @@ describe('GraphBuildService 读接口（Neo4j 不可用）', () => {
       }),
     ).resolves.toBeUndefined();
   });
+
+  it('updateMetadata 只告警，不抛错', async () => {
+    const { service } = createService();
+    await expect(
+      service.updateMetadata('doc-1', {
+        title: '新标题',
+        summary: '新摘要',
+        categoryId: 'cat-1',
+        tags: 'a,b',
+        updatedAt: '2026-12-27T00:00:00.000Z',
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('updateMetadata 写入文档节点元数据字段', async () => {
+    const run = vi.fn().mockResolvedValue({ records: [] });
+    const { service } = createService();
+    injectDriver(service, run);
+
+    await service.updateMetadata('doc-1', {
+      title: '新标题',
+      summary: '新摘要',
+      categoryId: 'cat-1',
+      tags: 'a,b',
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    });
+
+    expect(run.mock.calls[0]![0]).toContain('SET d.title = $title');
+    expect(run.mock.calls[0]![1]).toEqual({
+      id: 'doc-1',
+      title: '新标题',
+      summary: '新摘要',
+      categoryId: 'cat-1',
+      tags: 'a,b',
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    });
+  });
 });
 
 describe('GraphBuildService.buildForDocument（tags 写入）', () => {
@@ -540,19 +577,21 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
     expect(result.stats).toEqual({
       nodeCount: 5,
       edgeCount: 5,
-      documentCount: 2,
+      documentCount: 1,
       entityCount: 2,
       tagCount: 2,
-      mentionCount: 3,
+      mentionCount: 2,
       relatedCount: 1,
       entityTypes: [
-        { type: 'POLICY', count: 2 },
+        { type: 'CONCEPT', count: 1 },
         { type: 'PERSON', count: 1 },
       ],
     });
+    // 下拉候选来自全库可见类型查询，不受当前 entityType 过滤影响
     expect(result.entityTypes).toEqual(['POLICY', 'PERSON']);
     expect(result.topEntities).toEqual([
-      { name: '李明', type: 'PERSON', degree: 3 },
+      { name: '制度', type: 'CONCEPT', degree: 1 },
+      { name: '李明', type: 'PERSON', degree: 1 },
     ]);
     expect(result.recentNodes).toEqual([
       {
@@ -563,8 +602,8 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
       },
     ]);
 
-    // 统计 / 类型 / top / recent / 主查询都带 ACL 参数
-    for (const call of run.mock.calls.slice(0, 5)) {
+    // 类型查询 / 主查询都带 ACL 参数
+    for (const call of run.mock.calls.slice(0, 2)) {
       expect(call[1]).toMatchObject({
         unrestricted: false,
         accessUserId: 'user-1',
@@ -587,8 +626,8 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
     expect(
       [...((relatedCall![1] as { names: string[] }).names)].sort(),
     ).toEqual(['制度', '李明']);
-    // 无 keyword 不补查
-    expect(run).toHaveBeenCalledTimes(6);
+    // 类型 / 主查询 / RELATED_TO；无 keyword 不补查
+    expect(run).toHaveBeenCalledTimes(3);
     expect(session.close).toHaveBeenCalledTimes(1);
   });
 
@@ -611,8 +650,8 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
     expect(
       (params.docLimit as { toNumber: () => number }).toNumber(),
     ).toBe(1);
-    expect(params.from).toBe('2026-01-01');
-    expect(params.to).toBe('2026-12-31');
+    expect(params.from).toBe('2026-01-01T00:00:00.000Z');
+    expect(params.to).toBe('2026-12-31T23:59:59.999Z');
   });
 
   it('keyword 补查命中实体的文档并按 docId 去重', async () => {
@@ -665,8 +704,8 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
     expect(extraCall).toBeDefined();
     expect(extraCall![1]).toMatchObject({
       kw: '李明',
-      from: '2026-01-01',
-      to: '2026-12-31',
+      from: '2026-01-01T00:00:00.000Z',
+      to: '2026-12-31T23:59:59.999Z',
       unrestricted: false,
       accessUserId: 'user-1',
       accessTeamIds: ['team-1'],
@@ -761,17 +800,27 @@ describe('GraphBuildService.getOverview（假 driver）', () => {
     ).toBe(false);
   });
 
-  it('topEntities / recentNodes 空值字段有安全缺省', async () => {
+  it('topEntities / recentNodes 由当前过滤结果推导，空值字段有安全缺省', async () => {
     const run = overviewRun({
-      top: [record({ name: 'X', type: null, degree: 1 })],
-      recent: [record({ id: 'd1', name: null, updatedAt: null })],
+      main: [
+        record({
+          docId: 'd1',
+          docTitle: null,
+          summary: null,
+          tags: null,
+          updatedAt: null,
+          entities: [{ name: 'X', type: null, description: null }],
+        }),
+      ],
     });
     const { service } = createService();
     injectDriver(service, run);
 
     const result = await service.getOverview({}, scope);
 
-    expect(result.topEntities).toEqual([{ name: 'X', type: null, degree: 1 }]);
+    expect(result.topEntities).toEqual([
+      { name: 'X', type: 'CONCEPT', degree: 1 },
+    ]);
     expect(result.recentNodes).toEqual([
       { id: 'doc:d1', name: '', kind: 'document', updatedAt: null },
     ]);

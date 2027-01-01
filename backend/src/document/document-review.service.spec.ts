@@ -8,7 +8,7 @@ import {
   DocumentReviewEntity,
   ReviewResult,
 } from './entities/document-review.entity.js';
-import type { DocumentEntity } from './entities/document.entity.js';
+import { DocumentEntity } from './entities/document.entity.js';
 import type { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
 import type { DocumentContentDocument } from './schemas/document-content.schema.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
@@ -16,11 +16,14 @@ import { RoleCode } from '../common/constants/roles.js';
 
 function createService(approvalConfig?: string) {
   const qb = {
+    innerJoin: vi.fn().mockReturnThis(),
+    where: vi.fn().mockReturnThis(),
     andWhere: vi.fn().mockReturnThis(),
     orderBy: vi.fn().mockReturnThis(),
     skip: vi.fn().mockReturnThis(),
     take: vi.fn().mockReturnThis(),
     getManyAndCount: vi.fn(),
+    getCount: vi.fn(),
   };
 
   const em = {
@@ -253,19 +256,34 @@ describe('DocumentReviewService', () => {
     expect(publisher.afterUnpublish).not.toHaveBeenCalled();
   });
 
-  it('listTasks 默认 pending：按 createdAt 倒序分页', async () => {
+  it('listTasks 默认 pending：关联文档过滤软删除并回填标题，按 createdAt 倒序分页', async () => {
     const { service, em, qb } = createService();
-    qb.getManyAndCount.mockResolvedValue([[{ id: 'review-1' }], 1]);
+    qb.getManyAndCount.mockResolvedValue([
+      [{ id: 'review-1', documentId: 'doc-1' }],
+      1,
+    ]);
+    em.find.mockResolvedValue([{ id: 'doc-1', title: '入职指南' }]);
     em.createQueryBuilder.mockReturnValue(qb);
 
     const result = await service.listTasks({});
 
+    expect(qb.innerJoin).toHaveBeenCalledWith(
+      DocumentEntity,
+      'd',
+      'd.id = r.documentId AND d.deleted = false',
+    );
     expect(qb.andWhere).toHaveBeenCalledWith('r.reviewResult IS NULL');
     expect(qb.orderBy).toHaveBeenCalledWith('r.createdAt', 'DESC');
     expect(qb.skip).toHaveBeenCalledWith(0);
     expect(qb.take).toHaveBeenCalledWith(20);
+    expect(em.find).toHaveBeenCalledWith(DocumentEntity, {
+      where: { id: expect.anything(), deleted: false },
+      select: { id: true, title: true },
+    });
     expect(result).toEqual({
-      items: [{ id: 'review-1' }],
+      items: [
+        { id: 'review-1', documentId: 'doc-1', documentTitle: '入职指南' },
+      ],
       total: 1,
       page: 1,
       pageSize: 20,
@@ -303,13 +321,16 @@ describe('DocumentReviewService', () => {
   });
 
   it('getPendingCount / getCurrentReview / getReviewHistory 返回形状正确', async () => {
-    const { service, em } = createService();
+    const { service, em, qb } = createService();
 
-    em.count.mockResolvedValue(3);
+    qb.getCount.mockResolvedValue(3);
     await expect(service.getPendingCount()).resolves.toBe(3);
-    expect(em.count).toHaveBeenCalledWith(DocumentReviewEntity, {
-      where: { reviewResult: expect.anything() },
-    });
+    expect(qb.innerJoin).toHaveBeenCalledWith(
+      DocumentEntity,
+      'd',
+      'd.id = r.documentId AND d.deleted = false',
+    );
+    expect(qb.where).toHaveBeenCalledWith('r.reviewResult IS NULL');
 
     em.findOne.mockResolvedValue(null);
     await expect(service.getCurrentReview('doc-1')).resolves.toBeNull();

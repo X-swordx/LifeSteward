@@ -372,6 +372,50 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** 已发布文档改标题 / 摘要 / 分类 / 标签：只更新文档节点，不重跑抽实体 */
+  async updateMetadata(
+    documentId: string,
+    meta: {
+      title: string;
+      summary: string | null;
+      categoryId: string | null;
+      tags: string;
+      updatedAt?: string | null;
+    },
+  ): Promise<void> {
+    if (!this.driver) {
+      this.logger.warn(
+        `跳过图谱元数据更新（Neo4j 不可用）：documentId=${documentId}`,
+      );
+      return;
+    }
+    const session = this.driver.session();
+    try {
+      await session.run(
+        `
+        MATCH (d:KnowledgeDocument {id: $id})
+        SET d.title = $title, d.summary = $summary, d.categoryId = $categoryId,
+            d.tags = $tags, d.updatedAt = $updatedAt
+        `,
+        {
+          id: documentId,
+          title: meta.title,
+          summary: meta.summary ?? '',
+          categoryId: meta.categoryId ?? null,
+          tags: meta.tags ?? '',
+          updatedAt: meta.updatedAt ?? new Date().toISOString(),
+        },
+      );
+      this.logger.log(`图谱元数据已更新：documentId=${documentId}`);
+    } catch (error) {
+      this.logger.warn(
+        `图谱元数据更新失败：documentId=${documentId}, ${this.errorMessage(error)}`,
+      );
+    } finally {
+      await session.close();
+    }
+  }
+
   /**
    * 查询实体节点（可按 type 过滤）。
    * 实体只要被任意一篇当前用户可见的文档提到就可见；Neo4j 不可用返回 []。
@@ -766,49 +810,13 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
 
     const kw = params.keyword?.trim() ?? '';
     const entityType = params.entityType?.trim() || null;
-    const from = params.from?.trim() || null;
-    const to = params.to?.trim() || null;
+    const from = this.normalizeDateBound(params.from?.trim() || null, 'from');
+    const to = this.normalizeDateBound(params.to?.trim() || null, 'to');
     const docLimit = Math.min(Math.max(params.docLimit ?? 24, 1), 80);
     const session = this.driver.session();
     const access = neo4jAccessParams(scope);
 
     try {
-      // 全库统计（按 scope 过滤）：可见文档数 / 可见实体数 / 可见关系数 / 可见提及次数
-      const statsResult = await session.run(
-        `
-        OPTIONAL MATCH (d:KnowledgeDocument)
-        WHERE ${neo4jDocumentAccessWhere('d')}
-        WITH count(d) AS documentCount
-        OPTIONAL MATCH (e:KnowledgeEntity)
-        WHERE $unrestricted OR EXISTS {
-          MATCH (d2:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(e)
-          WHERE ${neo4jDocumentAccessWhere('d2')}
-        }
-        WITH documentCount, count(e) AS entityCount
-        OPTIONAL MATCH (a:KnowledgeEntity)-[rel:RELATED_TO]->(b:KnowledgeEntity)
-        WHERE $unrestricted OR (
-          EXISTS {
-            MATCH (d3:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(a)
-            WHERE ${neo4jDocumentAccessWhere('d3')}
-          }
-          AND EXISTS {
-            MATCH (d4:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(b)
-            WHERE ${neo4jDocumentAccessWhere('d4')}
-          }
-        )
-        WITH documentCount, entityCount, count(rel) AS relatedCount
-        OPTIONAL MATCH (d5:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(e0:KnowledgeEntity)
-        WHERE ${neo4jDocumentAccessWhere('d5')}
-        RETURN documentCount, entityCount, relatedCount, count(e0) AS mentionCount
-        `,
-        access,
-      );
-      const statsRow = statsResult.records[0];
-      const documentCount = this.toNumber(statsRow?.get('documentCount'), 0);
-      const entityCount = this.toNumber(statsRow?.get('entityCount'), 0);
-      const relatedCount = this.toNumber(statsRow?.get('relatedCount'), 0);
-      const mentionCount = this.toNumber(statsRow?.get('mentionCount'), 0);
-
       // 按实体 type 分组计数（只统计当前用户可见实体），供前端筛选
       const typeRows = await session.run(
         `
@@ -826,41 +834,6 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
       const entityTypes = typeRows.records.map((record) => ({
         type: record.get('type') as string,
         count: this.toNumber(record.get('count'), 0),
-      }));
-
-      // 被可见文档块 MENTIONS 最多的 5 个实体（degree = 提及次数）
-      const topRows = await session.run(
-        `
-        MATCH (d:KnowledgeDocument)-[:HAS_CHUNK]->(:DocumentChunk)-[:MENTIONS]->(e:KnowledgeEntity)
-        WHERE ${neo4jDocumentAccessWhere('d')}
-        RETURN e.name AS name, e.type AS type, count(*) AS degree
-        ORDER BY degree DESC
-        LIMIT 5
-        `,
-        access,
-      );
-      const topEntities = topRows.records.map((record) => ({
-        name: record.get('name') as string,
-        type: (record.get('type') as string | null) ?? null,
-        degree: this.toNumber(record.get('degree'), 0),
-      }));
-
-      // 最近更新的 8 篇可见文档（不受 keyword / 时间 / 类型过滤影响）
-      const recentRows = await session.run(
-        `
-        MATCH (d:KnowledgeDocument)
-        WHERE ${neo4jDocumentAccessWhere('d')}
-        RETURN d.id AS id, d.title AS name, d.updatedAt AS updatedAt
-        ORDER BY d.updatedAt DESC
-        LIMIT 8
-        `,
-        access,
-      );
-      const recentNodes = recentRows.records.map((record) => ({
-        id: `doc:${record.get('id') as string}`,
-        name: (record.get('name') as string | null) ?? '',
-        kind: 'document',
-        updatedAt: (record.get('updatedAt') as string | null) ?? null,
       }));
 
       // 主查询：按标题/摘要/标签 + 时间 + ACL 筛文档，LIMIT 后挂 MENTIONS 实体
@@ -1031,7 +1004,57 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
 
       const nodes = [...nodeMap.values()];
       const edges = [...edgeMap.values()];
+      const documentNodes = nodes.filter((node) => node.kind === 'document');
+      const entityNodes = nodes.filter((node) => node.kind === 'entity');
       const tagCount = nodes.filter((node) => node.kind === 'tag').length;
+      const mentionEdges = edges.filter((edge) => edge.kind === 'mentions');
+      const relatedEdges = edges.filter((edge) => edge.kind === 'related');
+
+      // 统计、类型分布、热门实体、最近节点都基于当前过滤后的图计算，
+      // 避免筛选后统计数字仍显示全库数据。
+      const typeCounts = new Map<string, number>();
+      for (const entityNode of entityNodes) {
+        const type = entityNode.type ?? 'CONCEPT';
+        typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+      }
+      const statsEntityTypes = [...typeCounts.entries()]
+        .map(([type, count]) => ({ type, count }))
+        .sort(
+          (a, b) =>
+            b.count - a.count ||
+            (a.type < b.type ? -1 : a.type > b.type ? 1 : 0),
+        );
+
+      const degreeByName = new Map<string, number>();
+      for (const edge of mentionEdges) {
+        if (!edge.target.startsWith('entity:')) continue;
+        const name = edge.target.slice('entity:'.length);
+        degreeByName.set(name, (degreeByName.get(name) ?? 0) + 1);
+      }
+      const topEntities = [...degreeByName.entries()]
+        .map(([name, degree]) => ({
+          name,
+          type: nodeMap.get(`entity:${name}`)?.type ?? null,
+          degree,
+        }))
+        .sort(
+          (a, b) =>
+            b.degree - a.degree ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        )
+        .slice(0, 5);
+
+      const recentNodes = [...documentNodes]
+        .sort((a, b) =>
+          (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+        )
+        .slice(0, 8)
+        .map((node) => ({
+          id: node.id,
+          name: node.name,
+          kind: 'document',
+          updatedAt: node.updatedAt ?? null,
+        }));
 
       return {
         nodes,
@@ -1039,12 +1062,12 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
         stats: {
           nodeCount: nodes.length,
           edgeCount: edges.length,
-          documentCount,
-          entityCount,
+          documentCount: documentNodes.length,
+          entityCount: entityNodes.length,
           tagCount,
-          mentionCount,
-          relatedCount,
-          entityTypes,
+          mentionCount: mentionEdges.length,
+          relatedCount: relatedEdges.length,
+          entityTypes: statsEntityTypes,
         },
         topEntities,
         recentNodes,
@@ -1162,6 +1185,28 @@ export class GraphBuildService implements OnModuleInit, OnModuleDestroy {
     }
 
     return result.entities.length;
+  }
+
+  /**
+   * 日期边界归一化：
+   * - date-only（YYYY-MM-DD）按 UTC 自然日补齐，to 取当天 23:59:59.999，保证包含当天；
+   * - 带时间的 ISO 统一转 UTC ISO 字符串；
+   * - 非法值保留原串，交由查询做字符串比较。
+   */
+  private normalizeDateBound(
+    value: string | null,
+    bound: 'from' | 'to',
+  ): string | null {
+    if (!value) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const suffix =
+        bound === 'from' ? 'T00:00:00.000Z' : 'T23:59:59.999Z';
+      const iso = `${value}${suffix}`;
+      return Number.isNaN(new Date(iso).getTime()) ? value : iso;
+    }
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return value;
+    return parsed.toISOString();
   }
 
   /** Neo4j 数值可能是 Integer / Float / null，统一转 number */

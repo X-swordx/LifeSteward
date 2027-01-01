@@ -166,10 +166,48 @@ export class SearchIndexService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * 已发布文档改标题 / 摘要 / 分类 / 标签：只更新元数据字段，不重算索引。
+   * 文档可能尚未进入索引（草稿 / 未发布）→ 404 只 warn，下一次发布会重建。
+   */
+  async updateMetadata(
+    documentId: string,
+    meta: {
+      title: string;
+      summary: string | null;
+      categoryId: string | null;
+      tags: string | null;
+      updatedAt?: string | null;
+    },
+  ): Promise<void> {
+    if (!this.es) return;
+    const doc: Record<string, unknown> = {
+      title: meta.title,
+      summary: meta.summary,
+      categoryId: meta.categoryId,
+      tags: meta.tags,
+    };
+    if (meta.updatedAt) doc.updatedAt = meta.updatedAt;
+    try {
+      await this.es.update({
+        index: ES_DOCUMENT_INDEX,
+        id: documentId,
+        doc,
+        refresh: true,
+      });
+      this.logger.log(`搜索索引元数据已更新：documentId=${documentId}`);
+    } catch (error) {
+      this.logger.warn(
+        `搜索索引元数据更新失败：documentId=${documentId}, ${this.errorMessage(error)}`,
+      );
+    }
+  }
+
+  /**
    * 关键词检索 kh_document。
    *
    * 相关性（multi_match）放 must，可见性（ACL）放 filter：
    * 权限条件不参与打分，也不会因为 filter 而改变 BM25 排序。
+   * multi_match 使用 operator=and，避免中文常见词按 OR 语义宽泛命中。
    * ES 不可用或查询失败时返回空分页，不抛 500。
    */
   async searchDocuments(params: {
@@ -211,6 +249,7 @@ export class SearchIndexService implements OnModuleInit, OnModuleDestroy {
       multi_match: {
         query: params.keyword.trim(),
         fields: ['title^3', 'summary^2', 'content'],
+        operator: 'and',
         ...(this.ikEnabled ? { analyzer: 'ik_smart' } : {}),
       },
     } as estypes.QueryDslQueryContainer;

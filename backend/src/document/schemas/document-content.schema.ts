@@ -3,6 +3,16 @@ import { HydratedDocument, Types } from 'mongoose';
 
 export type DocumentContentDocument = HydratedDocument<DocumentContent>;
 
+/** 随文档保存的原始附件元数据（H5 智能录入可一次提交多个） */
+export interface DocumentAttachmentRecord {
+  id: string;
+  fileName: string;
+  fileUrl: string | null;
+  fileSize: number;
+  fileExtension: string;
+  kind: 'image' | 'file';
+}
+
 /**
  * 文档正文（MongoDB document_content）。
  *
@@ -41,6 +51,38 @@ export class DocumentContent {
   /** 正文版本号，由业务层在更新时自增 */
   @Prop({ type: Number, default: 1 })
   version: number;
+
+  /** 上传原文件的访问地址（对象存储未启用或非上传创建时为 null） */
+  @Prop({ type: String, default: null })
+  fileUrl?: string | null;
+
+  /** 上传原文件名 */
+  @Prop({ type: String, default: null })
+  fileName?: string | null;
+
+  /** 上传原文件大小（字节） */
+  @Prop({ type: Number, default: null })
+  fileSize?: number | null;
+
+  /** 上传原文件扩展名（不含点） */
+  @Prop({ type: String, default: null })
+  fileExtension?: string | null;
+
+  /** 多附件清单（H5 智能录入）；旧文档无此字段时由查询层回退空数组 */
+  @Prop({
+    type: [
+      {
+        id: { type: String, required: true },
+        fileName: { type: String, required: true },
+        fileUrl: { type: String, default: null },
+        fileSize: { type: Number, default: 0 },
+        fileExtension: { type: String, default: '' },
+        kind: { type: String, default: 'file' },
+      },
+    ],
+    default: [],
+  })
+  attachments?: DocumentAttachmentRecord[];
 
   /** 逻辑删除，索引用于筛选未删除正文 */
   @Prop({ type: Boolean, default: false, index: true })

@@ -9,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { InjectEntityManager } from '@nestjs/typeorm';
 import { Model } from 'mongoose';
-import { EntityManager, IsNull } from 'typeorm';
+import { EntityManager, In, IsNull } from 'typeorm';
 import { nextSnowflakeId } from '../common/snowflake-id.js';
 import { DocumentPipelinePublisher } from '../mq/document-pipeline.publisher.js';
 import { canSubmitReview, DocumentStatus } from './document-status.js';
@@ -162,11 +162,13 @@ export class DocumentReviewService {
     return saved;
   }
 
-  /** 待办 / 已通过 / 已驳回 列表 */
+  /** 待办 / 已通过 / 已驳回 列表（过滤已删除文档，并附带文档标题） */
   async listTasks(query: QueryReviewTasksDto) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
-    const qb = this.em.createQueryBuilder(DocumentReviewEntity, 'r');
+    const qb = this.em
+      .createQueryBuilder(DocumentReviewEntity, 'r')
+      .innerJoin(DocumentEntity, 'd', 'd.id = r.documentId AND d.deleted = false');
 
     if (query.status === 'pending' || !query.status) {
       qb.andWhere('r.reviewResult IS NULL');
@@ -185,14 +187,32 @@ export class DocumentReviewService {
       .take(pageSize);
 
     const [items, total] = await qb.getManyAndCount();
-    return { items, total, page, pageSize };
+    const documentIds = [...new Set(items.map((item) => item.documentId))];
+    const docs = documentIds.length
+      ? await this.em.find(DocumentEntity, {
+          where: { id: In(documentIds), deleted: false },
+          select: { id: true, title: true },
+        })
+      : [];
+    const titleById = new Map(docs.map((doc) => [doc.id, doc.title]));
+    return {
+      items: items.map((item) => ({
+        ...item,
+        documentTitle: titleById.get(item.documentId) ?? null,
+      })),
+      total,
+      page,
+      pageSize,
+    };
   }
 
-  /** 待办数量 */
+  /** 待办数量（只统计未删除文档） */
   async getPendingCount(): Promise<number> {
-    return this.em.count(DocumentReviewEntity, {
-      where: { reviewResult: IsNull() },
-    });
+    const qb = this.em
+      .createQueryBuilder(DocumentReviewEntity, 'r')
+      .innerJoin(DocumentEntity, 'd', 'd.id = r.documentId AND d.deleted = false')
+      .where('r.reviewResult IS NULL');
+    return qb.getCount();
   }
 
   /** 该文档当前待审任务（无则 null） */

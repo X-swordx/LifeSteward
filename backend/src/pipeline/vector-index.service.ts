@@ -329,6 +329,41 @@ export class VectorIndexService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * 已发布文档改标题 / 分类：批量更新该文档全部 chunk 的冗余元数据字段。
+   */
+  async updateMetadata(
+    documentId: string,
+    meta: { title: string; categoryId: string | null },
+  ): Promise<void> {
+    if (!this.es) {
+      return;
+    }
+    try {
+      const result = await this.es.updateByQuery({
+        index: this.index,
+        refresh: true,
+        query: { term: { document_id: documentId } },
+        script: {
+          source:
+            'ctx._source.document_title = params.document_title; ' +
+            'ctx._source.category_id = params.category_id;',
+          params: {
+            document_title: meta.title,
+            category_id: meta.categoryId,
+          },
+        },
+      });
+      this.logger.log(
+        `向量块元数据已更新：documentId=${documentId}, updated=${result.updated ?? 0}`,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `向量块元数据更新失败：documentId=${documentId}, ${this.errorMessage(error)}`,
+      );
+    }
+  }
+
+  /**
    * BM25 关键词检索（document_title^2 + content）。
    * ES 不可用或查询失败返回 []。
    */

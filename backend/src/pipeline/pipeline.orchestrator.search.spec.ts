@@ -44,6 +44,9 @@ function createOrchestrator() {
   const searchVisibility = vi.fn(async () => undefined);
   const vectorVisibility = vi.fn(async () => undefined);
   const graphVisibility = vi.fn(async () => undefined);
+  const searchMetadata = vi.fn(async () => undefined);
+  const vectorMetadata = vi.fn(async () => undefined);
+  const graphMetadata = vi.fn(async () => undefined);
 
   const em = {
     findOne: vi.fn(),
@@ -59,16 +62,19 @@ function createOrchestrator() {
     deleteByDocId,
     indexChunks,
     updateVisibility: vectorVisibility,
+    updateMetadata: vectorMetadata,
   } as unknown as VectorIndexService;
   const searchIndex = {
     indexDocument,
     deleteDocument,
     updateVisibility: searchVisibility,
+    updateMetadata: searchMetadata,
   } as unknown as SearchIndexService;
   const graphBuild = {
     deleteForDocument: vi.fn(async () => undefined),
     buildBatch: vi.fn(async () => undefined),
     updateVisibility: graphVisibility,
+    updateMetadata: graphMetadata,
   } as unknown as GraphBuildService;
 
   const orchestrator = new PipelineOrchestrator(
@@ -91,6 +97,9 @@ function createOrchestrator() {
     searchVisibility,
     vectorVisibility,
     graphVisibility,
+    searchMetadata,
+    vectorMetadata,
+    graphMetadata,
   };
 }
 
@@ -187,5 +196,45 @@ describe('PipelineOrchestrator 可见性同步', () => {
     expect(searchVisibility).toHaveBeenCalledWith('doc-1', expected);
     expect(vectorVisibility).toHaveBeenCalledWith('doc-1', expected);
     expect(graphVisibility).toHaveBeenCalledWith('doc-1', expected);
+  });
+});
+
+describe('PipelineOrchestrator 元数据同步', () => {
+  it('updateMetadata 并行同步三套索引的元数据', async () => {
+    const {
+      orchestrator,
+      searchMetadata,
+      vectorMetadata,
+      graphMetadata,
+    } = createOrchestrator();
+
+    await orchestrator.updateMetadata(
+      makeDocument({
+        title: '新标题',
+        summary: '新摘要',
+        categoryId: 'category-2',
+        tags: '新标签',
+        updatedAt: new Date('2026-12-27T01:02:03.000Z'),
+      }),
+    );
+
+    expect(searchMetadata).toHaveBeenCalledWith('doc-1', {
+      title: '新标题',
+      summary: '新摘要',
+      categoryId: 'category-2',
+      tags: '新标签',
+      updatedAt: '2026-12-27T01:02:03.000Z',
+    });
+    expect(vectorMetadata).toHaveBeenCalledWith('doc-1', {
+      title: '新标题',
+      categoryId: 'category-2',
+    });
+    expect(graphMetadata).toHaveBeenCalledWith('doc-1', {
+      title: '新标题',
+      summary: '新摘要',
+      categoryId: 'category-2',
+      tags: '新标签',
+      updatedAt: '2026-12-27T01:02:03.000Z',
+    });
   });
 });

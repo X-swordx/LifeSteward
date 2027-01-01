@@ -89,7 +89,7 @@ describe('DocumentShareService 创建 / 管理', () => {
     expect(em.save).not.toHaveBeenCalled();
   });
 
-  it('create 可读用户即可创建（不要求作者），返回视图不含密码哈希', async () => {
+  it('create 作者可创建，返回视图不含密码哈希', async () => {
     const { service, em } = createService();
     em.findOne.mockResolvedValueOnce(makeDoc());
     // newCode 查重
@@ -98,7 +98,7 @@ describe('DocumentShareService 创建 / 管理', () => {
     const view = await service.create(
       'd1',
       { password: ' secret ', expireDays: 2 },
-      makeUser(),
+      makeUser({ userId: 'author-1' }),
     );
 
     const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
@@ -119,7 +119,7 @@ describe('DocumentShareService 创建 / 管理', () => {
     em.findOne.mockResolvedValueOnce(makeDoc());
     em.findOne.mockResolvedValueOnce(null);
 
-    const view = await service.create('d1', {}, makeUser());
+    const view = await service.create('d1', {}, makeUser({ userId: 'author-1' }));
 
     const payload = em.create.mock.calls[0]![1] as Record<string, unknown>;
     expect(payload.requirePassword).toBe(false);
@@ -132,13 +132,13 @@ describe('DocumentShareService 创建 / 管理', () => {
     const { service, em } = createService();
     em.findOne.mockResolvedValue(makeDoc());
 
-    await expect(service.create('d1', {}, makeUser())).rejects.toThrow(
-      '生成分享码失败，请重试',
-    );
+    await expect(
+      service.create('d1', {}, makeUser({ userId: 'author-1' })),
+    ).rejects.toThrow('生成分享码失败，请重试');
     expect(em.save).not.toHaveBeenCalled();
   });
 
-  it('create 可读但非作者仍可创建；不可读 → 403', async () => {
+  it('create 可读但非作者 → 403；不可读 → 403；管理员可创建', async () => {
     const { service, em } = createService();
     em.findOne.mockResolvedValueOnce(
       makeDoc({ authorId: 'other', isPublic: false, teamId: 't1' }),
@@ -147,13 +147,19 @@ describe('DocumentShareService 创建 / 管理', () => {
       '无权查看该文档',
     );
 
+    em.findOne.mockResolvedValueOnce(
+      makeDoc({ authorId: 'other', isPublic: true }),
+    );
+    await expect(service.create('d1', {}, makeUser())).rejects.toThrow(
+      '只有作者或管理员可以创建分享',
+    );
+    expect(em.save).not.toHaveBeenCalled();
+
     em.findOne
-      .mockResolvedValueOnce(
-        makeDoc({ authorId: 'other', isPublic: true }),
-      )
+      .mockResolvedValueOnce(makeDoc({ authorId: 'other', isPublic: true }))
       .mockResolvedValueOnce(null);
     await expect(
-      service.create('d1', {}, makeUser()),
+      service.create('d1', {}, makeUser({ roles: [RoleCode.ADMIN] })),
     ).resolves.toMatchObject({ documentId: 'd1' });
   });
 

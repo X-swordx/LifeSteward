@@ -69,6 +69,7 @@ function createService(approvalConfig?: string) {
 
   const pipeline = {
     updateVisibility: vi.fn(async () => undefined),
+    updateMetadata: vi.fn(async () => undefined),
   };
 
   const categories = {
@@ -97,6 +98,8 @@ function createService(approvalConfig?: string) {
     service,
     em,
     contentModel,
+    fileParserService,
+    rustfs,
     publisher,
     reviewService,
     pipeline,
@@ -140,10 +143,12 @@ function createQueryBuilderMock() {
   const qb = {
     where: vi.fn().mockReturnThis(),
     andWhere: vi.fn().mockReturnThis(),
+    select: vi.fn().mockReturnThis(),
     orderBy: vi.fn().mockReturnThis(),
     skip: vi.fn().mockReturnThis(),
     take: vi.fn().mockReturnThis(),
     getManyAndCount: vi.fn(async () => [[], 0]),
+    getRawMany: vi.fn(async (): Promise<{ tags: string }[]> => []),
   };
   return qb;
 }
@@ -316,6 +321,40 @@ describe('DocumentService 列表读 ACL', () => {
 
     expect(qb.andWhere).not.toHaveBeenCalled();
   });
+
+  it('tag 按逗号分隔标签精确匹配（含逗号边界）', async () => {
+    const { service, em } = createService();
+    const qb = createQueryBuilderMock();
+    em.createQueryBuilder.mockReturnValue(qb);
+
+    await service.findAll({ tag: '制度' });
+
+    const [sql, params] = qb.andWhere.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(sql).toContain('doc.tags ~* :tagPattern');
+    expect(params.tagPattern).toBe('(^|[,，])\\s*制度\\s*([,，]|$)');
+  });
+
+  it('listTags 拆分、去重并排序，且按读权限过滤', async () => {
+    const { service, em } = createService();
+    const qb = createQueryBuilderMock();
+    qb.getRawMany.mockResolvedValue([
+      { tags: '入职, 制度' },
+      { tags: '制度，研发' },
+      { tags: '' },
+    ]);
+    em.createQueryBuilder.mockReturnValue(qb);
+
+    const tags = await service.listTags(makeActor({ teamIds: [] }));
+
+    expect(tags).toEqual(['入职', '制度', '研发'].sort((a, b) => a.localeCompare(b, 'zh-CN')));
+    expect(qb.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('doc.authorId = :accessUserId'),
+      expect.objectContaining({ accessUserId: '10001' }),
+    );
+  });
 });
 
 describe('DocumentService 详情读 ACL', () => {
@@ -432,15 +471,15 @@ describe('DocumentService 更新', () => {
     expect(publisher.afterUnpublish).not.toHaveBeenCalled();
   });
 
-  it('已发布改正文 + 免审：立即重建索引（单参数）', async () => {
-    const { service, em, publisher } = createService('false');
+  it('已发布改正文 + 免审：立即重建索引（单参数），不再重复同步元数据', async () => {
+    const { service, em, publisher, pipeline } = createService('false');
     em.findOne.mockResolvedValue(
       makeDoc({ status: DocumentStatus.Published }),
     );
 
     await service.update(
       'doc-1',
-      { content: '新正文' } as UpdateDocumentDto,
+      { content: '新正文', title: '新标题' } as UpdateDocumentDto,
       makeActor(),
     );
 
@@ -452,6 +491,7 @@ describe('DocumentService 更新', () => {
       }),
     );
     expect(publisher.afterUnpublish).not.toHaveBeenCalled();
+    expect(pipeline.updateMetadata).not.toHaveBeenCalled();
   });
 
   it('已发布改 isPublic / teamId：调用三索引可见性同步，不重建全文', async () => {
@@ -487,6 +527,63 @@ describe('DocumentService 更新', () => {
     );
 
     expect(pipeline.updateVisibility).not.toHaveBeenCalled();
+  });
+
+  it('已发布改标题 / 摘要 / 标签 / 分类：增量同步元数据，不重建全文', async () => {
+    const { service, em, publisher, pipeline } = createService();
+    em.findOne.mockResolvedValue(
+      makeDoc({
+        status: DocumentStatus.Published,
+        title: '旧标题',
+        summary: '旧摘要',
+        tags: '旧标签',
+        categoryId: null,
+      }),
+    );
+
+    const result = await service.update(
+      'doc-1',
+      {
+        title: '新标题',
+        summary: '新摘要',
+        tags: '新标签',
+        categoryId: 'cat-1',
+      } as UpdateDocumentDto,
+      makeActor(),
+    );
+
+    expect(result.title).toBe('新标题');
+    expect(pipeline.updateMetadata).toHaveBeenCalledTimes(1);
+    expect(pipeline.updateMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'doc-1',
+        title: '新标题',
+        summary: '新摘要',
+        tags: '新标签',
+        categoryId: 'cat-1',
+      }),
+    );
+    expect(publisher.afterPublish).not.toHaveBeenCalled();
+    expect(pipeline.updateVisibility).not.toHaveBeenCalled();
+  });
+
+  it('已发布元数据未变化：不调用 updateMetadata', async () => {
+    const { service, em, pipeline } = createService();
+    em.findOne.mockResolvedValue(
+      makeDoc({
+        status: DocumentStatus.Published,
+        title: '原标题',
+        tags: '旧标签',
+      }),
+    );
+
+    await service.update(
+      'doc-1',
+      { title: '原标题', tags: '旧标签' } as UpdateDocumentDto,
+      makeActor(),
+    );
+
+    expect(pipeline.updateMetadata).not.toHaveBeenCalled();
   });
 
   it('正文不存在 → 400', async () => {
@@ -898,5 +995,208 @@ describe('DocumentService v21 分类 / mine / 版本 / NUL', () => {
       makeActor(),
     );
     expect(cleared.categoryId).toBeNull();
+  });
+
+  it('详情返回原文件元数据，旧文档缺省为 null', async () => {
+    const { service, em, contentModel } = createService();
+    em.findOne.mockResolvedValue(makeDoc());
+    contentModel.findOne.mockReturnValueOnce({
+      lean: async () => ({
+        content: '# 正文',
+        version: 1,
+        fileUrl: 'https://oss.example.com/a.pdf',
+        fileName: 'a.pdf',
+        fileSize: 1024,
+        fileExtension: 'pdf',
+      }),
+    });
+
+    await expect(
+      service.findOne('doc-1', makeActor()),
+    ).resolves.toMatchObject({
+      fileUrl: 'https://oss.example.com/a.pdf',
+      fileName: 'a.pdf',
+      fileSize: 1024,
+      fileExtension: 'pdf',
+    });
+
+    em.findOne.mockResolvedValue(makeDoc());
+    await expect(
+      service.findOne('doc-1', makeActor()),
+    ).resolves.toMatchObject({
+      fileUrl: null,
+      fileName: null,
+      fileSize: null,
+      fileExtension: null,
+    });
+  });
+
+  it('上传解析：创建文档后把原文件元数据写入 Mongo 正文文档', async () => {
+    const { service, em, contentModel, fileParserService, rustfs } =
+      createService();
+    fileParserService.isSupported.mockReturnValue(true);
+    fileParserService.parse.mockResolvedValue('# 解析正文');
+    rustfs.isEnabled.mockReturnValue(true);
+    rustfs.uploadBytes.mockResolvedValue(
+      'https://oss.example.com/documents/a.pdf',
+    );
+
+    const result = await service.uploadAndCreateDocument(
+      {
+        originalname: 'a.pdf',
+        buffer: Buffer.from('pdf'),
+        size: 3,
+        mimetype: 'application/pdf',
+      } as Express.Multer.File,
+      {} as never,
+      makeActor(),
+    );
+
+    expect(result).toMatchObject({
+      title: 'a',
+      fileUrl: 'https://oss.example.com/documents/a.pdf',
+      fileSize: 3,
+      fileExtension: 'pdf',
+      status: DocumentStatus.Draft,
+    });
+    const createdDoc = em.create.mock.calls[0]![1] as Record<string, unknown>;
+    expect(contentModel.updateOne).toHaveBeenCalledWith(
+      { documentId: createdDoc.id, deleted: false },
+      {
+        $set: {
+          fileUrl: 'https://oss.example.com/documents/a.pdf',
+          fileName: 'a.pdf',
+          fileSize: 3,
+          fileExtension: 'pdf',
+        },
+      },
+    );
+  });
+
+  it('上传解析：原文件元数据写入失败不影响文档创建', async () => {
+    const { service, contentModel, fileParserService, rustfs } =
+      createService();
+    fileParserService.isSupported.mockReturnValue(true);
+    fileParserService.parse.mockResolvedValue('# 解析正文');
+    rustfs.isEnabled.mockReturnValue(false);
+    contentModel.updateOne.mockRejectedValueOnce(new Error('mongo down'));
+
+    await expect(
+      service.uploadAndCreateDocument(
+        {
+          originalname: 'a.md',
+          buffer: Buffer.from('md'),
+          size: 2,
+          mimetype: 'text/markdown',
+        } as Express.Multer.File,
+        {} as never,
+        makeActor(),
+      ),
+    ).resolves.toMatchObject({
+      fileUrl: null,
+      fileExtension: 'md',
+      status: DocumentStatus.Draft,
+    });
+  });
+});
+
+describe('DocumentService 多附件元数据', () => {
+  it('findOne 返回 attachments；旧文档缺失时回退空数组并保留旧单文件字段', async () => {
+    const { service, em, contentModel } = createService();
+    em.findOne.mockResolvedValue(makeDoc());
+
+    const attachments = [
+      {
+        id: 'att-1',
+        fileName: 'a.pdf',
+        fileUrl: 'https://oss.example.com/a.pdf',
+        fileSize: 10,
+        fileExtension: 'pdf',
+        kind: 'file' as const,
+      },
+      {
+        id: 'att-2',
+        fileName: 'b.png',
+        fileUrl: null,
+        fileSize: 20,
+        fileExtension: 'png',
+        kind: 'image' as const,
+      },
+    ];
+    contentModel.findOne.mockReturnValueOnce({
+      lean: async () => ({ content: '# 正文', attachments }),
+    } as never);
+
+    const withAttachments = await service.findOne('doc-1', makeActor());
+    expect(withAttachments.attachments).toEqual(attachments);
+
+    contentModel.findOne.mockReturnValueOnce({
+      lean: async () => ({
+        content: '# 旧正文',
+        fileUrl: 'https://oss.example.com/old.pdf',
+        fileName: 'old.pdf',
+        fileSize: 99,
+        fileExtension: 'pdf',
+      }),
+    } as never);
+    const legacy = await service.findOne('doc-1', makeActor());
+    expect(legacy.attachments).toEqual([]);
+    expect(legacy).toMatchObject({
+      fileUrl: 'https://oss.example.com/old.pdf',
+      fileName: 'old.pdf',
+      fileSize: 99,
+      fileExtension: 'pdf',
+    });
+  });
+
+  it('saveAttachments 写入附件数组并把首个成功附件兼容写入单文件字段', async () => {
+    const { service, contentModel } = createService();
+    const attachments = [
+      {
+        id: 'att-1',
+        fileName: 'bad.pdf',
+        fileUrl: null,
+        fileSize: 1,
+        fileExtension: 'pdf',
+        kind: 'file' as const,
+      },
+      {
+        id: 'att-2',
+        fileName: 'ok.png',
+        fileUrl: 'https://oss.example.com/ok.png',
+        fileSize: 2,
+        fileExtension: 'png',
+        kind: 'image' as const,
+      },
+    ];
+
+    await service.saveAttachments('doc-1', attachments, {
+      fileName: 'ok.png',
+      fileUrl: 'https://oss.example.com/ok.png',
+      fileSize: 2,
+      fileExtension: 'png',
+    });
+
+    expect(contentModel.updateOne).toHaveBeenCalledWith(
+      { documentId: 'doc-1', deleted: false },
+      {
+        $set: {
+          attachments,
+          fileUrl: 'https://oss.example.com/ok.png',
+          fileName: 'ok.png',
+          fileSize: 2,
+          fileExtension: 'png',
+        },
+      },
+    );
+  });
+
+  it('saveAttachments 找不到正文时抛错以便调用方回滚', async () => {
+    const { service, contentModel } = createService();
+    contentModel.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
+
+    await expect(
+      service.saveAttachments('doc-1', []),
+    ).rejects.toThrow('Document content for doc-1 not found');
   });
 });

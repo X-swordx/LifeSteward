@@ -160,6 +160,9 @@ export class DocumentShareService {
 
   private async requireShareable(documentId: string, user: AuthUser) {
     const doc = await this.requireReadable(documentId, user);
+    if (!canWriteDocument(doc, user)) {
+      throw new ForbiddenException('只有作者或管理员可以创建分享');
+    }
     if (doc.status !== DocumentStatus.Published) {
       throw new BadRequestException('只有已发布的文档可以分享');
     }
