@@ -1,0 +1,1302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LifeSteward · H5 AI 智能录入 + 问管家 · 线框稿 v3</title>
+  <style>
+    :root {
+      --paper: #f3f4f5;
+      --sheet: #ffffff;
+      --ink: #1f2328;
+      --sub: #5c6570;
+      --muted: #8a929c;
+      --line: #b8bec6;
+      --soft: #eef0f2;
+      --soft-2: #e4e7ea;
+      --focus: #1f5fa8;
+      --focus-soft: #e6effa;
+      --alert: #b43b32;
+      --alert-soft: #fbeceb;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--paper); color: var(--ink); }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      padding: 40px 36px 64px;
+    }
+    .doc-head {
+      max-width: 1780px;
+      margin: 0 auto 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 40px;
+      flex-wrap: wrap;
+    }
+    .eyebrow {
+      margin: 0 0 8px;
+      font-size: 12px;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+      color: var(--sub);
+    }
+    .doc-head h1 {
+      margin: 0 0 10px;
+      font-size: 34px;
+      line-height: 1.2;
+      letter-spacing: -.02em;
+    }
+    .lede {
+      margin: 0;
+      max-width: 880px;
+      font-size: 15px;
+      color: var(--sub);
+    }
+    .meta {
+      margin: 0;
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 6px 16px;
+      font-size: 12px;
+      color: var(--sub);
+      white-space: nowrap;
+    }
+    .meta dt { color: var(--muted); }
+    .meta dd { margin: 0; color: var(--ink); font-weight: 600; }
+    .legend {
+      max-width: 1780px;
+      margin: 0 auto 28px;
+      padding: 12px 16px;
+      border: 1px solid var(--line);
+      background: #fff;
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--sub);
+    }
+    .legend strong { color: var(--ink); }
+    .legend-item { display: inline-flex; align-items: center; gap: 8px; }
+    .swatch {
+      width: 20px; height: 12px; border: 1.5px solid var(--line); display: inline-block;
+    }
+    .swatch.focus { border-color: var(--focus); background: var(--focus-soft); }
+    .swatch.alert { border-color: var(--alert); background: var(--alert-soft); }
+    .swatch.solid { border-color: var(--ink); background: var(--soft-2); }
+    .flow {
+      max-width: 1780px;
+      margin: 0 auto 34px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--sub);
+    }
+    .flow span.node {
+      border: 1px solid var(--line);
+      background: #fff;
+      padding: 6px 12px;
+      border-radius: 999px;
+      color: var(--ink);
+    }
+    .flow span.node.primary { border-color: var(--focus); color: var(--focus); background: var(--focus-soft); }
+    .flow span.arrow { color: var(--muted); }
+    .sheets {
+      max-width: 1780px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 46px 40px;
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .sheet { width: 390px; flex: 0 0 390px; }
+    .sheet-head {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      min-height: 62px;
+      margin-bottom: 12px;
+    }
+    .num {
+      flex: 0 0 30px;
+      width: 30px; height: 30px;
+      border: 1.5px solid var(--ink);
+      border-radius: 50%;
+      display: grid; place-items: center;
+      font-size: 13px; font-weight: 700;
+      background: #fff;
+    }
+    .sheet-head h2 { margin: 0; font-size: 16px; line-height: 1.35; }
+    .sheet-head p { margin: 3px 0 0; font-size: 12px; color: var(--sub); }
+    .note {
+      margin: 12px 2px 0;
+      font-size: 12px;
+      color: var(--sub);
+      line-height: 1.6;
+    }
+    .note b { color: var(--ink); }
+
+    /* phone */
+    .phone {
+      width: 390px;
+      height: 844px;
+      border: 2px solid var(--ink);
+      border-radius: 34px;
+      background: var(--sheet);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      box-shadow: 0 10px 28px rgba(20, 24, 28, .08);
+    }
+    .statusbar {
+      height: 30px;
+      flex: 0 0 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 22px 0;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .02em;
+    }
+    .statusbar .signals { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; }
+    .appbar {
+      height: 48px;
+      flex: 0 0 48px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--soft-2);
+    }
+    .brand { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+    .brand-mark {
+      width: 22px; height: 22px; border: 1.5px solid var(--ink); border-radius: 7px;
+      display: grid; place-items: center; font-size: 11px; line-height: 1;
+    }
+    .appbar-right { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub); }
+    .avatar {
+      width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%;
+      display: grid; place-items: center; font-size: 11px; color: var(--sub); background: var(--soft);
+    }
+    .text-btn { color: var(--sub); font-size: 13px; }
+    .text-btn.blue { color: var(--focus); font-weight: 600; }
+    .text-btn.red { color: var(--alert); }
+    .screen {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .screen.center { align-items: center; justify-content: center; text-align: center; }
+    .actionbar {
+      flex: 0 0 auto;
+      border-top: 1px solid var(--soft-2);
+      padding: 10px 16px 0;
+      background: #fff;
+    }
+    .actionbar .row { display: flex; gap: 10px; }
+    .home-indicator {
+      height: 24px;
+      flex: 0 0 24px;
+      display: grid; place-items: center;
+    }
+    .home-indicator::after {
+      content: "";
+      width: 120px; height: 4px; border-radius: 99px; background: var(--ink);
+      opacity: .8;
+    }
+    .btn {
+      min-height: 46px;
+      border: 1.5px solid var(--ink);
+      border-radius: 12px;
+      display: inline-flex; align-items: center; justify-content: center;
+      gap: 8px;
+      padding: 0 14px;
+      font-size: 14px; font-weight: 650;
+      color: var(--ink); background: #fff;
+    }
+    .btn.primary { background: var(--ink); color: #fff; flex: 1; }
+    .btn.primary.focus { background: var(--focus); border-color: var(--focus); }
+    .btn.disabled { background: var(--soft-2); border-color: var(--line); color: var(--muted); }
+    .btn.ghost { flex: 1; }
+    .btn.small { min-height: 40px; font-size: 13px; border-radius: 10px; }
+
+    /* content bits */
+    .page-title { margin: 2px 0 0; font-size: 24px; line-height: 1.25; letter-spacing: -.01em; }
+    .page-sub { margin: 0; font-size: 13px; color: var(--sub); line-height: 1.6; }
+    .section-title { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: var(--sub); letter-spacing: .03em; }
+    .composer {
+      border: 1.5px solid var(--ink);
+      border-radius: 14px;
+      background: #fff;
+      overflow: hidden;
+    }
+    .composer.focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--focus-soft); }
+    .composer textarea {
+      display: block; width: 100%; min-height: 154px; resize: none;
+      border: 0; outline: 0; padding: 14px 14px 8px;
+      font: inherit; font-size: 16px; line-height: 1.6; color: var(--ink);
+      background: transparent;
+    }
+    .composer textarea::placeholder { color: var(--muted); }
+    .composer.small textarea { min-height: 110px; font-size: 15px; }
+    .composer-tools {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px;
+      border-top: 1px dashed var(--soft-2);
+    }
+    .tool {
+      display: inline-flex; align-items: center; gap: 6px;
+      min-height: 36px; padding: 0 10px;
+      border: 1px solid var(--line); border-radius: 10px;
+      font-size: 12px; color: var(--ink); background: #fff;
+    }
+    .tool .ico { font-size: 14px; }
+    .count { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .hint { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.55; }
+    .examples { display: flex; flex-direction: column; gap: 8px; }
+    .example {
+      border: 1px solid var(--soft-2); border-radius: 10px; padding: 9px 11px;
+      font-size: 12px; color: var(--sub); display: flex; gap: 8px; align-items: flex-start;
+    }
+    .example b { color: var(--ink); font-weight: 600; }
+    .empty-box {
+      border: 1px dashed var(--line); border-radius: 12px; padding: 14px;
+      text-align: center; font-size: 12px; color: var(--muted); background: #fafbfb;
+    }
+    .empty-box .emoji { display: block; font-size: 18px; margin-bottom: 4px; color: var(--line); }
+
+    /* attachments */
+    .attachments { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .att {
+      border: 1px solid var(--line); border-radius: 10px; padding: 8px;
+      display: flex; gap: 8px; align-items: center; position: relative; min-width: 0; background: #fff;
+    }
+    .att .thumb {
+      width: 38px; height: 38px; flex: 0 0 38px; border: 1px solid var(--soft-2); border-radius: 8px;
+      background: var(--soft); display: grid; place-items: center; font-size: 16px;
+    }
+    .att .meta { min-width: 0; flex: 1 1 auto; }
+    .att .name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .att .size { font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .att .remove {
+      position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
+      border: 1px solid var(--line); background: #fff; display: grid; place-items: center;
+      font-size: 11px; color: var(--sub); line-height: 1;
+    }
+    .att.add {
+      border-style: dashed; justify-content: center; color: var(--sub); font-size: 12px; min-height: 58px;
+    }
+    .att.failed { border-color: var(--alert); background: var(--alert-soft); }
+    .att.failed .size { color: var(--alert); font-weight: 600; }
+    .att .remove.text { position: static; border: 0; width: auto; height: auto; background: transparent; color: var(--alert); font-size: 11px; }
+
+    /* analyzing */
+    .progress-card {
+      border: 1.5px solid var(--ink); border-radius: 14px; padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .progress-top { display: flex; align-items: center; gap: 10px; }
+    .spinner {
+      width: 24px; height: 24px; border-radius: 50%; border: 2.5px solid var(--soft-2);
+      border-top-color: var(--focus); flex: 0 0 24px;
+    }
+    .progress-top b { font-size: 15px; }
+    .bar { height: 6px; border-radius: 99px; background: var(--soft-2); overflow: hidden; }
+    .bar > i { display: block; width: 46%; height: 100%; background: var(--focus); }
+    .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--sub); }
+    .steps .dot { width: 16px; flex: 0 0 16px; text-align: center; font-size: 11px; }
+    .steps .done { color: var(--ink); }
+    .steps .now { color: var(--focus); font-weight: 600; }
+    .skeleton { display: flex; flex-direction: column; gap: 8px; }
+    .sk-line { height: 10px; border-radius: 4px; background: var(--soft-2); }
+    .sk-line.w40 { width: 40%; } .sk-line.w70 { width: 70%; } .sk-line.w90 { width: 90%; }
+    .sk-block { height: 72px; border-radius: 10px; background: var(--soft); border: 1px solid var(--soft-2); }
+
+    /* review form */
+    .banner {
+      border: 1px solid var(--focus); background: var(--focus-soft); color: var(--focus);
+      border-radius: 10px; padding: 8px 10px; font-size: 12px; line-height: 1.45;
+    }
+    .banner.alert { border-color: var(--alert); background: var(--alert-soft); color: var(--alert); }
+    .banner b { display: block; font-size: 12.5px; }
+    .banner span { color: var(--sub); }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field > label { font-size: 11px; font-weight: 700; color: var(--sub); letter-spacing: .02em; }
+    .input, .textarea {
+      border: 1px solid var(--line); border-radius: 9px; background: #fff;
+      padding: 8px 10px; font-size: 13px; line-height: 1.5; color: var(--ink);
+    }
+    .textarea { font-size: 12px; white-space: pre-line; }
+    .input.focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-soft); }
+    .tag-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
+      border-radius: 99px; padding: 3px 8px; font-size: 11px; color: var(--ink); background: #fff;
+    }
+    .tag.add { border-style: dashed; color: var(--sub); }
+    .segmented {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      background: var(--soft); border-radius: 10px; padding: 4px;
+    }
+    .segmented span {
+      text-align: center; font-size: 12px; padding: 7px 4px; border-radius: 8px; color: var(--sub);
+      white-space: nowrap;
+    }
+    .segmented .on { background: #fff; color: var(--focus); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+    .list-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; padding: 7px 0; border-bottom: 1px solid var(--soft-2);
+    }
+    .list-row:last-child { border-bottom: 0; }
+    .list-row .file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .list-row .file span { color: var(--muted); margin-left: 6px; font-size: 10px; }
+    .subtle { font-size: 11px; color: var(--muted); line-height: 1.5; }
+
+    /* success */
+    .success-mark {
+      width: 58px; height: 58px; border-radius: 50%; border: 2px solid var(--ink);
+      display: grid; place-items: center; font-size: 26px; margin: 8px auto 0;
+    }
+    .success-title { margin: 0; font-size: 22px; }
+    .summary-card {
+      width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; text-align: left;
+    }
+    .summary-card .list-row:last-child { border-bottom: 0; }
+    .summary-card .k { color: var(--sub); }
+    .summary-card .v { font-weight: 600; text-align: right; }
+
+    .lock-mark {
+      width: 54px; height: 54px; border-radius: 50%; border: 2px solid var(--line);
+      display: grid; place-items: center; font-size: 22px; color: var(--sub); margin-bottom: 4px;
+    }
+    .screen.center .btn { flex: 0 0 auto; }
+    .attachments.single { grid-template-columns: 1fr; }
+    .foot {
+      max-width: 1780px; margin: 40px auto 0; padding-top: 16px; border-top: 1px solid var(--line);
+      font-size: 12px; color: var(--sub); display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+    }
+
+    /* mode switch (录入 / 问管家) */
+    .modebar {
+      flex: 0 0 auto; display: flex; justify-content: center; gap: 4px; padding: 6px 16px 0;
+    }
+    .modebar span {
+      min-width: 56px; text-align: center; font-size: 12px; padding: 4px 12px;
+      border-radius: 8px; background: var(--soft); color: var(--sub);
+    }
+    .modebar span.on { background: var(--ink); color: #fff; font-weight: 650; }
+
+    /* 问管家 */
+    .ask-hero { display: flex; flex-direction: column; gap: 5px; }
+    .quick-list { display: flex; flex-direction: column; gap: 7px; }
+    .quick {
+      border: 1px solid var(--soft-2); border-radius: 11px; padding: 8px 10px;
+      font-size: 12px; color: var(--ink); background: #fff; display: flex; gap: 8px; align-items: flex-start;
+      line-height: 1.45;
+    }
+    .quick b { flex: 0 0 auto; font-size: 10px; font-weight: 650; color: var(--focus); background: var(--focus-soft); border-radius: 5px; padding: 1px 5px; margin-top: 1px; }
+    .ask-composer {
+      border: 1.5px solid var(--ink); border-radius: 16px; background: #fff; overflow: hidden;
+    }
+    .ask-composer.focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--focus-soft); }
+    .ask-composer textarea {
+      display: block; width: 100%; min-height: 78px; resize: none;
+      border: 0; outline: 0; padding: 12px 12px 4px;
+      font: inherit; font-size: 16px; line-height: 1.55; color: var(--ink); background: transparent;
+    }
+    .ask-composer textarea::placeholder { color: var(--muted); }
+    .ask-tools { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; }
+    .ask-tools .count { margin-left: 2px; }
+    .ask-send {
+      margin-left: auto; min-height: 34px; padding: 0 13px; border-radius: 9px;
+      background: var(--ink); color: #fff; font-size: 12px; font-weight: 650; display: inline-flex; align-items: center;
+    }
+    .ask-send.disabled { background: var(--soft-2); color: var(--muted); }
+    .ask-send.stop { background: var(--focus); }
+    .msg-user {
+      align-self: flex-end; max-width: 84%; background: var(--ink); color: #fff;
+      border-radius: 14px 14px 4px 14px; padding: 8px 11px; font-size: 13px; line-height: 1.5;
+    }
+    .trace { border: 1px solid var(--line); border-radius: 11px; background: #fafbfb; overflow: hidden; }
+    .trace-head { display: flex; align-items: center; gap: 7px; padding: 7px 10px; font-size: 11px; color: var(--sub); }
+    .trace-head b { color: var(--ink); font-weight: 650; }
+    .trace-head .chev { margin-left: auto; color: var(--muted); font-size: 10px; }
+    .trace-body {
+      border-top: 1px dashed var(--soft-2); padding: 8px 10px;
+      display: flex; flex-direction: column; gap: 6px; background: #fff;
+    }
+    .trace-step { display: flex; gap: 6px; font-size: 11px; color: var(--sub); line-height: 1.45; }
+    .trace-step .dot { flex: 0 0 12px; color: var(--focus); }
+    .trace-step.done .dot { color: var(--ink); }
+    .trace-doc { font-size: 10.5px; border-left: 2px solid var(--soft-2); padding-left: 7px; margin-left: 2px; color: var(--sub); }
+    .answer-card {
+      border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 10px 12px;
+      background: #fff; font-size: 13px; line-height: 1.65; color: var(--ink);
+    }
+    .answer-card p { margin: 0; }
+    .answer-list { margin: 5px 0 0; padding-left: 17px; display: flex; flex-direction: column; gap: 4px; }
+    .answer-list li { font-size: 12.5px; line-height: 1.6; }
+    .cite-chip {
+      display: inline-block; border: 0; background: var(--focus-soft); color: var(--focus);
+      font-size: 10px; font-weight: 700; border-radius: 4px; padding: 0 3px; margin: 0 1px;
+      vertical-align: super; line-height: 1.3;
+    }
+    .cite-list-title { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--sub); }
+    .cite-rail { display: flex; flex-direction: column; gap: 6px; }
+    .cite-card {
+      border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; background: #fff;
+      display: flex; gap: 8px; align-items: flex-start;
+    }
+    .cite-card.flash { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-soft); }
+    .cite-idx {
+      flex: 0 0 20px; height: 20px; border-radius: 5px; background: var(--focus-soft); color: var(--focus);
+      font-size: 10px; font-weight: 700; display: grid; place-items: center;
+    }
+    .cite-main { min-width: 0; flex: 1; }
+    .cite-title { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cite-sub { font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cite-snip {
+      font-size: 11px; color: var(--sub); line-height: 1.45; margin-top: 2px;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .cursor { display: inline-block; width: 2px; height: 13px; background: var(--focus); vertical-align: -2px; margin-left: 1px; }
+
+    .error-card {
+      border: 1px solid var(--alert); background: var(--alert-soft); color: var(--alert);
+      border-radius: 12px; padding: 10px 12px; font-size: 12px; line-height: 1.55;
+    }
+    .error-card b { display: block; font-size: 13px; margin-bottom: 2px; }
+    .error-card span { color: var(--sub); }
+
+    /* history drawer */
+    .drawer-mask { position: absolute; inset: 0; background: rgba(20, 24, 28, .38); z-index: 4; }
+    .history-sheet {
+      position: absolute; left: 0; right: 0; bottom: 0; top: 196px; z-index: 5;
+      background: #fff; border-radius: 18px 18px 0 0; border-top: 1px solid var(--line);
+      box-shadow: 0 -8px 24px rgba(20, 24, 28, .14); padding: 10px 16px 22px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .sheet-handle { width: 40px; height: 4px; border-radius: 99px; background: var(--line); margin: 0 auto 2px; }
+    .history-head { display: flex; align-items: center; justify-content: space-between; }
+    .history-head b { font-size: 16px; }
+    .history-list { display: flex; flex-direction: column; gap: 6px; }
+    .history-row {
+      display: flex; align-items: center; gap: 8px; border: 1px solid var(--soft-2);
+      border-radius: 11px; padding: 8px 10px; background: #fff;
+    }
+    .history-row.on { border-color: var(--focus); background: var(--focus-soft); }
+    .hr-main { min-width: 0; flex: 1; }
+    .hr-title { font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hr-time { font-size: 10px; color: var(--muted); margin-top: 2px; }
+    .history-empty {
+      border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px;
+      font-size: 11px; color: var(--muted); background: #fafbfb; line-height: 1.5;
+    }
+
+    /* reader overlay */
+    .detail-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .detail-top .back { font-size: 16px; line-height: 1; }
+    .detail-title { margin: 0; font-size: 19px; line-height: 1.35; letter-spacing: -.01em; }
+    .detail-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .detail-meta .time { font-size: 11px; color: var(--muted); }
+    .detail-summary {
+      border: 1px solid var(--focus); background: var(--focus-soft); border-radius: 10px;
+      padding: 8px 10px; font-size: 12px; line-height: 1.55; color: var(--ink);
+    }
+    .detail-summary b { display: block; color: var(--focus); font-size: 11px; margin-bottom: 2px; }
+    .detail-body {
+      border: 1px solid var(--soft-2); border-radius: 12px; padding: 10px 12px; background: #fff;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .md-h { margin: 4px 0 0; font-size: 13px; font-weight: 700; }
+    .md-p, .md-li { margin: 0; font-size: 12px; color: var(--sub); line-height: 1.55; }
+    .md-li { padding-left: 10px; position: relative; }
+    .md-li::before { content: "·"; position: absolute; left: 2px; color: var(--muted); }
+    .file-row {
+      display: flex; align-items: center; gap: 8px; border: 1px solid var(--line);
+      border-radius: 10px; padding: 7px 10px; font-size: 12px; background: #fff;
+    }
+    .file-row .fn { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-row .fsz { font-size: 10px; color: var(--muted); white-space: nowrap; }
+    .file-row .dl { color: var(--focus); font-weight: 600; font-size: 12px; white-space: nowrap; }
+    .file-row .dl.off { color: var(--muted); font-weight: 500; }
+  </style>
+</head>
+<body>
+  <header class="doc-head">
+    <div>
+      <p class="eyebrow">LifeSteward · H5 改造 · 线框稿 v3</p>
+      <h1>AI 智能录入 + 问管家 — 单页面结构方案（待确认）</h1>
+      <p class="lede">
+        除登录页外，H5 只保留一个业务页面 <b>/m</b>：顶部按权限切换「录入 / 问管家」。
+        录入支持输入文字、上传图片和文件，由 AI 整理成可核对的文档草稿；
+        「问管家」与 PC 端问管家一致，走同一套流式 AI 问答、会话与引用来源能力，回答中的 [n] 可在页内只读阅读层打开引用文档。
+        本稿只表达信息结构、状态流转与关键交互，不定义最终配色、圆角和品牌视觉。
+      </p>
+    </div>
+    <dl class="meta">
+      <dt>基准视口</dt><dd>390 × 844</dd>
+      <dt>路由</dt><dd>/m（单页多状态）</dd>
+      <dt>登录</dt><dd>复用 /login 并适配 H5</dd>
+      <dt>功能</dt><dd>录入 + 问管家（单页切换）</dd>
+      <dt>桌面端</dt><dd>现有页面不变</dd>
+    </dl>
+  </header>
+
+  <div class="legend">
+    <strong>图例</strong>
+    <span class="legend-item"><i class="swatch solid"></i>主操作 / 稳定态</span>
+    <span class="legend-item"><i class="swatch focus"></i>当前焦点 / 进行中</span>
+    <span class="legend-item"><i class="swatch alert"></i>需要用户注意 / 失败</span>
+    <span class="legend-item">页面没有底部 Tab；顶部「录入 / 问管家」切换只在同时拥有两种权限时出现；⑧–⑬ 都是 /m 内的状态（含历史抽屉与阅读层），不是独立页面</span>
+  </div>
+
+  <div class="flow" aria-label="页面状态流">
+    <span class="node">登录页 /login（复用）</span>
+    <span class="arrow">→</span>
+    <span class="node primary">/m · 录入① 输入 / 添加附件</span>
+    <span class="arrow">→</span>
+    <span class="node">② AI 解析中</span>
+    <span class="arrow">→</span>
+    <span class="node">③ 核对草稿</span>
+    <span class="arrow">→</span>
+    <span class="node">④ 保存结果</span>
+    <span class="arrow">↺</span>
+    <span class="node">继续录入</span>
+    <span class="arrow" style="margin-left:10px">｜ 问管家</span>
+    <span class="node primary">/m · 问管家⑧ 提问</span>
+    <span class="arrow">→</span>
+    <span class="node">⑨ 流式回答 + 检索过程（可停止）</span>
+    <span class="arrow">→</span>
+    <span class="node">⑩ 回答 + [n] 引用来源</span>
+    <span class="arrow">→</span>
+    <span class="node">⑪ 页内只读阅读层</span>
+    <span class="arrow">←</span>
+    <span class="node">返回继续追问</span>
+    <span class="arrow" style="margin-left:10px">｜</span>
+    <span class="node">⑫ 失败 / 中断</span>
+    <span class="node">⑬ 历史对话抽屉</span>
+  </div>
+
+  <main class="sheets">
+    <!-- ① 空态 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">1</span>
+        <div>
+          <h2>空态 · 首次进入</h2>
+          <p>登录后默认落点；还没有输入内容时，主按钮不可点。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="avatar">陈</span></div>
+        </div>
+        <div class="modebar"><span class="on">录入</span><span>问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:12px">
+          <div>
+            <h1 class="page-title">AI 智能录入</h1>
+            <p class="page-sub" style="margin-top:6px">说一段话，或上传图片和文件，AI 帮你整理成可保存的知识文档。</p>
+          </div>
+          <div class="composer focus">
+            <textarea placeholder="描述要录入的内容，或直接粘贴文字……&#10;&#10;例如：把这张报销单整理成面向新员工的报销说明"></textarea>
+            <div class="composer-tools">
+              <span class="tool"><span class="ico">▧</span>图片</span>
+              <span class="tool"><span class="ico">＋</span>添加文件</span>
+              <span class="count">0 / 5000</span>
+            </div>
+          </div>
+          <p class="hint">支持 JPG / PNG / WebP / PDF / Word / Excel / PPT / TXT / MD，最多 9 个附件</p>
+          <div>
+            <p class="section-title">可以这样录入</p>
+            <div class="examples">
+              <div class="example"><b>拍照</b><span>把报销单、白板、纸质笔记整理成条目清晰的文档</span></div>
+              <div class="example"><b>文件</b><span>把 PDF、Word、Excel 或 PPT 提炼成可检索的知识</span></div>
+              <div class="example"><b>口述</b><span>说清一件事的来龙去脉，AI 补全标题、摘要与标签</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="actionbar">
+          <div class="row"><span class="btn disabled">开始智能整理</span></div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>输入文字或添加任一附件后主按钮才可用；输入框自动增高，最大 5000 字；点击「图片」可拍照或从相册选择，点击「添加文件」调用系统文件选择器。同时拥有录入与问管家权限时顶部显示模式切换，默认「录入」；带 <code>?session=</code> 进入时默认「问管家」。</p>
+    </article>
+
+    <!-- ② 填写中 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">2</span>
+        <div>
+          <h2>填写中 · 文字 + 多个附件</h2>
+          <p>附件可就地追加、删除；长文本在输入框内滚动，不撑破页面。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="avatar">陈</span></div>
+        </div>
+        <div class="modebar"><span class="on">录入</span><span>问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:10px">
+          <div>
+            <h1 class="page-title" style="font-size:20px">AI 智能录入</h1>
+            <p class="page-sub" style="margin-top:4px">已填写内容，可继续补充或移除附件。</p>
+          </div>
+          <div class="composer focus small">
+            <textarea>把这张报销单照片和差旅制度 PDF 整理成一份面向新员工的报销说明，重点写清楚：报销时限、需要哪些票据、超标怎么办。语气简洁，按「流程 / 材料 / 注意事项」分节。</textarea>
+            <div class="composer-tools">
+              <span class="tool"><span class="ico">▧</span>图片</span>
+              <span class="tool"><span class="ico">＋</span>添加文件</span>
+              <span class="count">116 / 5000</span>
+            </div>
+          </div>
+          <div>
+            <p class="section-title">已添加 2 / 9 个附件</p>
+            <div class="attachments">
+              <div class="att">
+                <div class="thumb">▧</div>
+                <div class="meta">
+                  <div class="name">报销单照片.jpg</div>
+                  <div class="size">1.8 MB · 图片</div>
+                </div>
+                <span class="remove">×</span>
+              </div>
+              <div class="att">
+                <div class="thumb">▤</div>
+                <div class="meta">
+                  <div class="name">差旅制度.pdf</div>
+                  <div class="size">2.4 MB · 文档</div>
+                </div>
+                <span class="remove">×</span>
+              </div>
+              <div class="att add">＋ 继续添加</div>
+            </div>
+          </div>
+          <p class="hint">单个文件不超过 50 MB，图片不超过 20 MB，合计不超过 100 MB。AI 会先识别附件中的文字，再合并整理成一份文档。</p>
+        </div>
+        <div class="actionbar">
+          <div class="row"><span class="btn primary focus">开始智能整理</span></div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>点附件右上角 × 立即移除并释放配额；只输入文字、或只上传附件都可以提交；附件在本机先做格式与大小校验，服务端再次校验。切到「问管家」再切回来时，这里的文字与附件仍在。</p>
+    </article>
+
+    <!-- ③ 解析中 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">3</span>
+        <div>
+          <h2>解析中 · 真实阶段反馈</h2>
+          <p>按阶段展示进度，不伪造百分比；随时可取消并保留输入。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn red">取消</span></div>
+        </div>
+        <div class="screen">
+          <div class="progress-card">
+            <div class="progress-top">
+              <span class="spinner"></span>
+              <div>
+                <b>正在智能整理…</b>
+                <div class="subtle">通常需要 10–40 秒，取决于附件大小</div>
+              </div>
+            </div>
+            <div class="bar"><i></i></div>
+            <ul class="steps">
+              <li class="done"><span class="dot">✓</span><span>读取 2 个附件</span></li>
+              <li class="now"><span class="dot">◐</span><span>提取图片与文档中的文字</span></li>
+              <li><span class="dot">○</span><span>生成标题、摘要与正文</span></li>
+              <li><span class="dot">○</span><span>生成标签并校验草稿</span></li>
+            </ul>
+          </div>
+          <div>
+            <p class="section-title">草稿预览（生成中）</p>
+            <div class="skeleton">
+              <div class="sk-line w40"></div>
+              <div class="sk-line w70"></div>
+              <div class="sk-block"></div>
+              <div class="sk-line w90"></div>
+              <div class="sk-line w70"></div>
+              <div class="sk-line w40"></div>
+            </div>
+          </div>
+          <p class="hint">离开本页或取消会中止本次整理，已输入的文字和已选附件会保留，可修改后重新提交。</p>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>提交后防重复点击；取消会中止请求（AbortController），回到填写态；若中途失败，进入第 6 屏的失败/降级态。解析中不显示模式切换，避免误触离开。</p>
+    </article>
+
+    <!-- ④ 核对草稿 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">4</span>
+        <div>
+          <h2>核对草稿 · 可编辑后保存</h2>
+          <p>AI 结果只是草稿，标题、摘要、正文、标签、可见范围都可改。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="text-btn">←</span> 核对草稿</div>
+          <div class="appbar-right"><span class="text-btn">重试</span></div>
+        </div>
+        <div class="modebar"><span class="on">录入</span><span>问管家</span></div>
+        <div class="screen" style="gap:8px; padding-top:10px">
+          <div class="banner"><b>AI 已整理完成，请核对后保存</b><span>正文只基于你提供的内容生成，可直接修改。</span></div>
+          <div class="field">
+            <label>标题</label>
+            <div class="input focus">差旅报销管理规定（2026 版）</div>
+          </div>
+          <div class="field">
+            <label>标签</label>
+            <div class="tag-row">
+              <span class="tag"># 制度</span>
+              <span class="tag"># 差旅</span>
+              <span class="tag"># 报销</span>
+              <span class="tag add">＋ 标签</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>摘要</label>
+            <div class="textarea">明确差旅报销的时限、所需票据与超标处理方式，帮助新员工一次备齐材料。</div>
+          </div>
+          <div class="field">
+            <label>正文（Markdown，可编辑）</label>
+            <div class="textarea" style="height:142px; overflow:hidden">## 一、报销流程
+1. 出差结束后 7 个工作日内提交报销申请。
+2. 附上发票、行程单与审批记录。
+
+## 二、所需材料
+- 交通票据原件或电子发票
+- 住宿发票与入住清单
+- 超标情况说明（如适用）
+
+## 三、注意事项
+超标部分需部门负责人事前审批……</div>
+          </div>
+          <div class="field">
+            <label>附件（2）</label>
+            <div style="border:1px solid var(--line); border-radius:9px; padding:0 10px">
+              <div class="list-row"><span class="file">报销单照片.jpg<span>1.8 MB</span></span><span class="text-btn">移除</span></div>
+              <div class="list-row"><span class="file">差旅制度.pdf<span>2.4 MB</span></span><span class="text-btn">移除</span></div>
+            </div>
+          </div>
+          <div class="field">
+            <label>可见范围</label>
+            <div class="segmented"><span class="on">仅自己可见</span><span>我的团队</span><span>所有人</span></div>
+          </div>
+        </div>
+        <div class="actionbar">
+          <p class="subtle" style="margin:0 0 7px; text-align:center">提交后按系统审核配置：直接发布，或进入「待审核」</p>
+          <div class="row">
+            <span class="btn ghost small">保存草稿</span>
+            <span class="btn primary focus small" style="flex:1.35">保存并提交</span>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>点「←」返回填写态并保留已改内容；正文区域可点开全屏编辑；「保存草稿」只入库不发布；「保存并提交」调用发布流程，由后端决定直接发布或转审核。</p>
+    </article>
+
+    <!-- ⑤ 成功 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">5</span>
+        <div>
+          <h2>完成 · 明确结果状态</h2>
+          <p>按后端返回状态显示「已发布 / 待审核 / 已保存草稿」，并提供继续录入。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="avatar">陈</span></div>
+        </div>
+        <div class="modebar"><span class="on">录入</span><span>问管家</span></div>
+        <div class="screen center" style="gap:14px">
+          <div class="success-mark">✓</div>
+          <div>
+            <h2 class="success-title">已提交审核</h2>
+            <p class="page-sub" style="margin-top:6px">《差旅报销管理规定（2026 版）》已录入知识库</p>
+          </div>
+          <div class="summary-card">
+            <div class="list-row"><span class="k">状态</span><span class="v">待审核</span></div>
+            <div class="list-row"><span class="k">可见范围</span><span class="v">仅自己可见</span></div>
+            <div class="list-row"><span class="k">标签</span><span class="v">制度 · 差旅 · 报销</span></div>
+            <div class="list-row"><span class="k">附件</span><span class="v">2 个，已随文档保存</span></div>
+          </div>
+          <p class="subtle" style="margin:0">审核通过后可在 PC 端知识库中查看和检索。<br>免审模式下此处显示「已发布」。</p>
+        </div>
+        <div class="actionbar">
+          <div class="row"><span class="btn primary focus">继续录入</span></div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>「继续录入」清空本次输入与草稿，回到第 1 屏；不新增第二个 H5 页面，也不跳到 PC 文档详情。</p>
+    </article>
+
+    <!-- ⑥ 异常/降级 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">6</span>
+        <div>
+          <h2>异常与降级 · 不丢输入</h2>
+          <p>附件部分失败可移除重试；AI 不可用时可以直接保存原文。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn red">取消</span></div>
+        </div>
+        <div class="modebar"><span class="on">录入</span><span>问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:10px">
+          <div class="banner alert">
+            <b>1 个附件未能识别</b>
+            <span>差旅制度.pdf 解析失败：文件已损坏或没有可提取的文字。其余内容已保留。</span>
+          </div>
+          <div>
+            <p class="section-title">附件</p>
+            <div class="attachments single">
+              <div class="att">
+                <div class="thumb">▧</div>
+                <div class="meta">
+                  <div class="name">报销单照片.jpg</div>
+                  <div class="size">1.8 MB · 已识别</div>
+                </div>
+                <span class="remove">×</span>
+              </div>
+              <div class="att failed">
+                <div class="thumb">!</div>
+                <div class="meta">
+                  <div class="name">差旅制度.pdf</div>
+                  <div class="size">解析失败 · 无可提取文字</div>
+                </div>
+                <span class="remove">×</span>
+              </div>
+              <div class="att add">＋ 重新选择文件</div>
+            </div>
+          </div>
+          <div class="field">
+            <label>已保留的输入</label>
+            <div class="textarea" style="min-height:86px">把这张报销单照片整理成面向新员工的报销说明，重点写清楚报销时限和所需票据。</div>
+          </div>
+          <div class="banner" style="border-color:var(--line); background:#fafbfb; color:var(--ink)">
+            <b>可以怎么继续</b>
+            <span>移除失败附件后重新整理；若 AI 服务暂时不可用，也可以直接保存你输入的文字与已识别内容。</span>
+          </div>
+        </div>
+        <div class="actionbar">
+          <div class="row">
+            <span class="btn ghost small">仅保存原文</span>
+            <span class="btn primary focus small" style="flex:1.35">重新整理</span>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>所有失败都保留文字、有效附件与草稿修改；只有全部来源都失败且无文字时才禁止保存；网络断开/超时同样进入可重试状态。</p>
+
+    </article>
+
+    <!-- ⑦ 无权限 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">7</span>
+        <div>
+          <h2>无权限 · 明确的空状态</h2>
+          <p>既没有「创建文档」也没有「搜索」权限时不展示表单与问管家，避免填完才发现不能保存。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="avatar">审</span></div>
+        </div>
+        <div class="screen center" style="gap:14px; padding: 0 34px">
+          <div class="lock-mark">⊘</div>
+          <h2 class="success-title" style="font-size:19px">当前账号没有可用权限</h2>
+          <p class="page-sub">需要「创建文档」或「搜索」权限（问管家使用「搜索」权限），请联系管理员开通后再试。</p>
+          <span class="btn ghost small" style="width:160px">退出登录</span>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>可用模式完全由权限决定：同时有「创建文档」和「搜索」→ 显示「录入 / 问管家」切换，默认录入（带 <code>?session=</code> 时默认问管家）；只有搜索（如审核员）→ 直接进入问管家且不显示切换，也不渲染录入表单；只有创建 → 只显示录入；两者都无 → 本屏。退出后回到 /login，不保留 H5 草稿与会话状态。</p>
+    </article>
+
+    <!-- ⑧ 问管家空态 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">8</span>
+        <div>
+          <h2>问管家 · 空态 / 首次提问</h2>
+          <p>顶部切到「问管家」；与 PC 端问管家一致，只接收文字问题。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn blue">历史对话</span></div>
+        </div>
+        <div class="modebar"><span>录入</span><span class="on">问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:12px">
+          <div class="ask-hero">
+            <h1 class="page-title" style="font-size:24px">问管家</h1>
+            <p class="page-sub">你的知识管家，随时可以问。只基于你有权限查看的已发布文档回答。</p>
+          </div>
+          <div class="ask-composer focus">
+            <textarea placeholder="问点什么，或粘贴一段文字…"></textarea>
+            <div class="ask-tools">
+              <span class="count">0 / 1000</span>
+              <span class="ask-send disabled">发送</span>
+            </div>
+          </div>
+          <div>
+            <p class="section-title">试试这样问</p>
+            <div class="quick-list">
+              <div class="quick"><b>报销</b>出差回来几天内要报销？</div>
+              <div class="quick"><b>入职</b>新员工入职需要准备什么？</div>
+              <div class="quick"><b>流程</b>产品需求评审流程是什么？</div>
+            </div>
+          </div>
+          <p class="hint">点击示例只会填入输入框，不会自动发送；问管家不提供文件或图片上传，回答会引用你有权限查看的已发布文档。</p>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>问题去除首尾空白后 1–1000 字；为空、超长或回答生成中时「发送」禁用且回车不提交；按回车（非 Shift+Enter、非输入法组合中）或点「发送」提交并立即清空输入；输入框 16px 防 iOS 放大；仅搜索权限的账号直接进入本模式。切到「录入」再切回时保留会话与未发送的输入草稿。</p>
+    </article>
+
+    <!-- ⑨ 流式生成中 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">9</span>
+        <div>
+          <h2>问管家 · 流式生成中（检索过程展开）</h2>
+          <p>提交后立即出现用户气泡，回答边生成边渲染；可展开看过程、可停止。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn blue">历史对话</span><span class="text-btn blue">＋ 新对话</span></div>
+        </div>
+        <div class="screen" style="padding-top:12px; gap:9px">
+          <div class="msg-user">出差回来几天内要报销？</div>
+          <div class="trace">
+            <div class="trace-head"><b>正在检索知识库…</b><span>已检索 2 篇资料</span><span class="chev">▾</span></div>
+            <div class="trace-body">
+              <div class="trace-step done"><span class="dot">✓</span><span>意图识别 · 知识库问答</span></div>
+              <div class="trace-step"><span class="dot">◐</span><span>检索知识库（混合检索）· 命中 2 篇</span></div>
+              <div class="trace-doc">《差旅报销管理规定（2026 版）》 · 二、所需材料</div>
+              <div class="trace-doc">《新员工入职指南》 · 三、首次报销</div>
+              <div class="trace-step"><span class="dot">○</span><span>评估资料是否充分 · 必要时改写检索词</span></div>
+              <div class="trace-step"><span class="dot">○</span><span>思考过程与生成回答</span></div>
+            </div>
+          </div>
+          <div class="answer-card">
+            <p>根据《差旅报销管理规定（2026 版）》<span class="cite-chip">1</span>：出差结束后 <b>7 个工作日内</b>提交报销申请，并附上发票、行程单与审批记录<span class="cite-chip">1</span>。</p>
+            <p style="margin-top:6px">超标部分需部门负责人事前审批<span class="cite-chip">1</span><span class="cursor"></span></p>
+          </div>
+          <p class="hint">生成较长回答时，上滑查看前面内容，底部会出现「回到底部」。</p>
+        </div>
+        <div class="actionbar">
+          <div class="ask-composer" style="border-color:var(--line); border-radius:14px">
+            <textarea disabled placeholder="正在生成回答…" style="min-height:42px; padding:10px 12px 2px; color:var(--muted)"></textarea>
+            <div class="ask-tools">
+              <span class="hint">回答生成中，输入暂不可用</span>
+              <span class="ask-send stop">■ 停止</span>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>请求走 PC 同款 <code>POST /api/ai/chat/stream</code>（SSE）；首次提问由后端自动建会话，<code>data-session</code> 返回后同步到 <code>/m?session=&lt;id&gt;</code>（不改 pathname）；生成中不显示模式切换、发送与回车禁用，只保留「停止」；检索过程默认折叠并显示当前阶段，展开后展示意图、检索命中、评估、改写、思考与联网链接（不渲染力导向图），不显示内部工具 JSON；点「停止」立即中止并保留已显示内容，标注「已停止」。</p>
+    </article>
+
+    <!-- ⑩ 回答 + 引用来源 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">10</span>
+        <div>
+          <h2>问管家 · 回答完成与引用来源</h2>
+          <p>Markdown 回答 + 行内 [n]；只展示回答实际引用的来源卡片。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn blue">历史对话</span><span class="text-btn blue">＋ 新对话</span></div>
+        </div>
+        <div class="modebar"><span>录入</span><span class="on">问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:8px">
+          <div class="msg-user">出差回来几天内要报销？</div>
+          <div class="trace">
+            <div class="trace-head"><b>已完成检索</b><span>2 篇资料 · 耗时 6s</span><span class="chev">▾</span></div>
+          </div>
+          <div class="answer-card">
+            <p>根据《差旅报销管理规定（2026 版）》<span class="cite-chip">1</span>：</p>
+            <ul class="answer-list">
+              <li>出差结束后 <b>7 个工作日内</b>提交报销申请，并附发票、行程单与审批记录<span class="cite-chip">1</span>。</li>
+              <li>超标部分需<b>部门负责人事前审批</b><span class="cite-chip">1</span>。</li>
+            </ul>
+            <p style="margin-top:4px">首次报销前需在财务系统绑定银行卡<span class="cite-chip">2</span>。</p>
+          </div>
+          <div>
+            <p class="cite-list-title">引用文档 (2)</p>
+            <div class="cite-rail">
+              <div class="cite-card flash">
+                <div class="cite-idx">1</div>
+                <div class="cite-main">
+                  <div class="cite-title">差旅报销管理规定（2026 版）</div>
+                  <div class="cite-sub">二、所需材料 · 三、注意事项</div>
+                  <div class="cite-snip">出差结束后 7 个工作日内提交报销申请，超标部分需部门负责人事前审批……</div>
+                </div>
+              </div>
+              <div class="cite-card">
+                <div class="cite-idx">2</div>
+                <div class="cite-main">
+                  <div class="cite-title">新员工入职指南</div>
+                  <div class="cite-sub">三、首次报销</div>
+                  <div class="cite-snip">首次报销前需在财务系统绑定银行卡；交通票据与住宿发票需统一提交……</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="actionbar">
+          <div class="ask-composer" style="border-radius:14px">
+            <textarea placeholder="继续追问，或粘贴一段文字…" style="min-height:42px; padding:10px 12px 2px"></textarea>
+            <div class="ask-tools">
+              <span class="count">0 / 1000</span>
+              <span class="ask-send disabled">发送</span>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>回答复用 <code>AnswerMarkdown</code> 清洗渲染（不执行脚本，宽表格/代码块在容器内滚动）；<code>[n]</code> 仅当有同编号来源时可点击，点击滚动并高亮对应来源卡片；来源区只展示回答实际引用的来源（<code>citedSources</code> 规则），长标题与摘录截断；检索无命中仍正常回答并在过程里显示「未检索到相关资料」；点来源卡片在页内打开阅读层（第 11 屏）；同一会话继续追问。</p>
+    </article>
+
+    <!-- ⑪ 引用文档 · 页内只读阅读层 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">11</span>
+        <div>
+          <h2>引用文档 · 页内只读阅读层</h2>
+          <p>覆盖在 /m 上，不新增路由；返回后对话、输入草稿与滚动位置仍在。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="detail-top"><span class="back">←</span> 文档详情</span></div>
+          <div class="appbar-right"><span class="text-btn">只读</span></div>
+        </div>
+        <div class="screen" style="padding-top:12px; gap:8px">
+          <div class="banner" style="padding:6px 9px"><b>来源 [1] · 来自问管家回答</b><span>当前路径仍为 /m，?session= 与对话上下文保留。</span></div>
+          <h1 class="detail-title">差旅报销管理规定（2026 版）</h1>
+          <div class="detail-meta">
+            <span class="pill ok" style="font-size:10px; padding:2px 7px; border-radius:99px; border:1px solid var(--focus); color:var(--focus); background:var(--focus-soft)">已发布</span>
+            <span class="pill" style="font-size:10px; padding:2px 7px; border-radius:99px; border:1px solid var(--line); color:var(--sub)">团队可见</span>
+            <span class="time">更新 2026-12-27</span>
+          </div>
+          <div class="tag-row">
+            <span class="tag"># 制度</span><span class="tag"># 差旅</span><span class="tag"># 报销</span>
+          </div>
+          <div class="detail-summary">
+            <b>摘要</b>
+            明确差旅报销的时限、所需票据与超标处理方式，帮助新员工一次备齐材料。
+          </div>
+          <div class="detail-body">
+            <p class="md-h">一、报销流程</p>
+            <p class="md-li">出差结束后 7 个工作日内提交报销申请。</p>
+            <p class="md-li">附上发票、行程单与审批记录。</p>
+            <p class="md-h">二、所需材料</p>
+            <p class="md-li">交通票据原件或电子发票</p>
+            <p class="md-li">住宿发票与入住清单</p>
+            <p class="md-h">三、注意事项</p>
+            <p class="md-li">超标部分需部门负责人事前审批。</p>
+          </div>
+          <div class="field" style="gap:6px">
+            <label>附件（2）</label>
+            <div class="file-row">
+              <span class="fn">▧ 报销单照片.jpg <span class="fsz">· 1.8 MB</span></span>
+              <span class="dl">打开</span>
+            </div>
+            <div class="file-row">
+              <span class="fn">▤ 差旅制度.pdf <span class="fsz">· 2.4 MB</span></span>
+              <span class="dl">下载</span>
+            </div>
+          </div>
+          <p class="hint">只读查看 · 评论 / 点赞 / 编辑 / 审核 / 分享 / 版本历史请前往桌面端</p>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>点来源卡片调用 <code>GET /documents/:id</code>；正文复用 <code>MarkdownContent</code> 清洗渲染；附件优先读 <code>attachments</code> 数组，旧文档回退单文件字段，<code>fileUrl</code> 为空时仅显示名称与大小并标注「暂不可下载」。打开时压入同 URL（含 <code>?session=</code>）history state，系统返回先关闭阅读层而非离开 /m；阅读层打开时不显示模式切换；403（含仅有 search 无 document:list）/ 404 / 网络错误见第 12 屏，均可返回对话。</p>
+    </article>
+
+    <!-- ⑫ 失败与中断 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">12</span>
+        <div>
+          <h2>失败、中断与恢复</h2>
+          <p>保留问题与已生成内容；重试替换该轮回答，不重复用户气泡。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn blue">历史对话</span><span class="text-btn blue">＋ 新对话</span></div>
+        </div>
+        <div class="modebar"><span>录入</span><span class="on">问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:9px">
+          <div class="msg-user">出差回来几天内要报销？</div>
+          <div class="error-card">
+            <b>回答生成失败</b>
+            <span>LLM 服务暂不可用，请稍后重试。你的问题已保留；点「重试」只重新生成这条回答，不会重复添加问题气泡。</span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center">
+            <span class="btn small" style="border-color:var(--alert); color:var(--alert); min-height:36px">重试</span>
+            <span class="hint" style="margin:0">替换本轮失败回答，保留上下文</span>
+          </div>
+          <div class="banner" style="border-color:var(--line); background:#fafbfb; color:var(--ink)">
+            <b>已停止（不是错误）</b>
+            <span>已保留已生成的部分内容并标注「已停止」，输入立即恢复，可继续追问。</span>
+          </div>
+          <div class="field" style="gap:6px">
+            <label>其他异常与恢复方式</label>
+            <div class="file-row">
+              <span class="fn"><b>401</b> · 登录已过期，请重新登录</span>
+              <span class="dl">去登录</span>
+            </div>
+            <div class="file-row">
+              <span class="fn"><b>403</b> · 当前账号没有使用问管家的权限</span>
+              <span class="dl">返回</span>
+            </div>
+            <div class="file-row">
+              <span class="fn"><b>404</b> · 会话不存在或已删除</span>
+              <span class="dl">回空态</span>
+            </div>
+            <div class="file-row">
+              <span class="fn"><b>阅读层</b> · 403 无权查看 / 404 已删除 / 网络失败</span>
+              <span class="dl">返回对话</span>
+            </div>
+          </div>
+          <p class="hint">断网 / 超时保留用户问题与已生成内容并标注「回答中断」；401 去登录时回跳保留当前 <code>/m?session=</code>；生成中禁止切换会话、新对话与删除并提示「请等待当前回答结束」；历史列表加载失败在抽屉内可重试。</p>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+      <p class="note"><b>关键交互：</b>HTTP 5xx / 网络错误 / 流内 <code>error</code> 事件在对话中显示可读失败卡片；重试重新发送同一问题并替换失败回答；停止不算失败；<code>?session=</code> 指向不存在会话时清除参数、提示「会话不存在或已删除」并回到空态；阅读层 403 说明无查看权限并可返回对话。</p>
+    </article>
+
+    <!-- ⑬ 历史对话抽屉 -->
+    <article class="sheet">
+      <div class="sheet-head">
+        <span class="num">13</span>
+        <div>
+          <h2>历史对话抽屉 · 续问 / 新对话 / 删除</h2>
+          <p>复用 PC 端 /ai/sessions 接口；打开会话不新增路由，只同步 ?session=。</p>
+        </div>
+      </div>
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><span class="signals">▮▮▮ 5G ▰</span></div>
+        <div class="appbar">
+          <div class="brand"><span class="brand-mark">L</span>LifeSteward</div>
+          <div class="appbar-right"><span class="text-btn blue">历史对话</span><span class="text-btn blue">＋ 新对话</span></div>
+        </div>
+        <div class="modebar"><span>录入</span><span class="on">问管家</span></div>
+        <div class="screen" style="padding-top:10px; gap:8px">
+          <div class="msg-user">出差回来几天内要报销？</div>
+          <div class="trace">
+            <div class="trace-head"><b>已完成检索</b><span>2 篇资料</span><span class="chev">▾</span></div>
+          </div>
+          <div class="answer-card">
+            <p>根据《差旅报销管理规定（2026 版）》<span class="cite-chip">1</span>：出差结束后 <b>7 个工作日内</b>提交报销申请……</p>
+          </div>
+          <div class="cite-card">
+            <div class="cite-idx">1</div>
+            <div class="cite-main">
+              <div class="cite-title">差旅报销管理规定（2026 版）</div>
+              <div class="cite-sub">二、所需材料</div>
+            </div>
+          </div>
+        </div>
+        <div class="drawer-mask"></div>
+        <div class="history-sheet">
+          <div class="sheet-handle"></div>
+          <div class="history-head">
+            <b>历史对话</b>
+            <span class="btn small" style="min-height:34px; padding:0 10px; border-radius:9px">＋ 新对话</span>
+          </div>
+          <div class="history-list">
+            <div class="history-row on">
+              <div class="hr-main">
+                <div class="hr-title">出差回来几天内要报销？</div>
+                <div class="hr-time">今天 10:24 · 4 条消息</div>
+              </div>
+              <span class="text-btn red">删除</span>
+            </div>
+            <div class="history-row">
+              <div class="hr-main">
+                <div class="hr-title">新员工入职需要准备什么？</div>
+                <div class="hr-time">昨天 18:02 · 4 条消息</div>
+              </div>
+              <span class="text-btn red">删除</span>
+            </div>
+            <div class="history-row">
+              <div class="hr-main">
+                <div class="hr-title">产品需求评审流程是什么？</div>
+                <div class="hr-time">12-26 09:15 · 2 条消息</div>
+              </div>
+              <span class="text-btn red">删除</span>
+            </div>
+            <div class="history-empty">加载中显示占位；无会话显示「还没有会话」；<br>加载失败在抽屉内提示并可重试；切换 / 删除失败保留列表并提示。</div>
+            <div class="file-row" style="border-color:var(--alert); background:var(--alert-soft)">
+              <span class="fn" style="color:var(--alert)"><b>删除确认</b> · 确定删除对话？删除后不可恢复</span>
+              <span class="dl" style="color:var(--alert)">确认</span>
+            </div>
+          </div>
+          <p class="hint" style="margin:4px 0 0">生成中禁止「新对话」、切换会话与删除，并提示「请等待当前回答结束」。点击会话调用 <code>GET /ai/sessions/:id/messages</code>，历史消息只渲染文字与持久化来源，不展示检索过程；历史会话不存在（404）时清除 <code>?session=</code> 并提示「会话不存在或已删除」。</p>
+        </div>
+      </div>
+      <p class="note"><b>关键交互：</b>列表调用 <code>GET /ai/sessions?page=1&amp;pageSize=50</code>，每项展示标题、更新时间与删除入口，当前会话高亮；删除当前会话后切到新对话；「新对话」清空消息、sessionId、输入与 <code>?session=</code> 回到空态；刷新带 <code>?session=</code> 的地址可直接恢复该会话。</p>
+    </article>
+  </main>
+
+  <footer class="foot">
+    <span>LifeSteward · H5 AI 智能录入 + 问管家线框稿 v3 · 2026-12-28</span>
+    <span>配套需求规格：docs/specs/2026-12-27-h5-ai-intake.md</span>
+  </footer>
+</body>
+</html>
