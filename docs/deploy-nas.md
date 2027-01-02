@@ -145,3 +145,4 @@ NEO4J_PAGECACHE=256m
 - **上传的图片 / 附件打不开（403）**：确认 `RUSTFS_PUBLIC_URL` 为 `https://<DOMAIN>/rustfs`（未设置时默认如此），且通过域名访问而不是直接访问 8080。
 - **流式问答中途断开**：确认入口经过的是 `web` 容器的 Nginx（已关闭 `proxy_buffering`）；若在 Caddy 外再加一层代理，也要关闭响应缓冲。
 - **NAS 上 `git pull` 冲突**：部署目录只用来部署，不要直接在上面改代码；执行 `git reset --hard origin/main` 后再运行更新脚本（不影响 `./data` 和 `.env.prod`）。
+- **MongoDB 启动失败（ARMv8.0 机型）**：绿联 DH2300（RK3576）等 ARMv8.0 机型缺少 `mongo:7` 依赖的 ARMv8.2 指令，编排固定使用 `mongo:4.4.18`，健康检查相应使用 `mongo` 命令；不要自行改回 `mongo:7-jammy`。
