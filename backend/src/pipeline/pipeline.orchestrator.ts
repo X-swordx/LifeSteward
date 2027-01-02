@@ -67,6 +67,7 @@ export class PipelineOrchestrator {
     }
 
     const documents = await this.loadDocumentsByIds(documentIds);
+    const failures: string[] = [];
     for (const document of documents) {
       try {
         await this.reindexOne(document);
@@ -76,7 +77,13 @@ export class PipelineOrchestrator {
           `RAG 重建失败：documentId=${document.id}，${message}`,
           error instanceof Error ? error.stack : undefined,
         );
+        failures.push(`${document.id}: ${message}`);
       }
+    }
+    // 逐篇 catch 保证同批其他文档继续处理，但失败必须抛给 MQ 消费者触发重试，
+    // 否则消息会被 ack 丢弃，文档永远停留在未建向量/未索引状态。
+    if (failures.length > 0) {
+      throw new Error(`RAG 重建失败 ${failures.length} 篇：${failures.join(' | ')}`);
     }
   }
 
@@ -314,13 +321,27 @@ export class PipelineOrchestrator {
       return;
     }
 
-    const embeddings = await this.embedding.embedBatch(
-      chunks.map((chunk) => chunk.content),
-    );
-    if (embeddings.length !== chunks.length) {
-      throw new Error(
-        `Embedding 数量与分块数量不一致：chunks=${chunks.length}, embeddings=${embeddings.length}`,
+    let embeddings: number[][] | null = null;
+    try {
+      embeddings = await this.embedding.embedBatch(
+        chunks.map((chunk) => chunk.content),
       );
+      if (embeddings.length !== chunks.length) {
+        throw new Error(
+          `Embedding 数量与分块数量不一致：chunks=${chunks.length}, embeddings=${embeddings.length}`,
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // 向量服务失败（如 429 配额耗尽）时不阻塞文档上线：
+      // 先写入无 embedding 的块，至少保证 BM25 关键词检索可用；
+      // 同时抛错让 MQ 延迟重试，恢复后补上向量。
+      this.logger.warn(
+        `Embedding 失败，降级为关键词索引（无向量）：documentId=${document.id}, ` +
+          `chunks=${chunks.length}, ${message}`,
+      );
+      await this.vectorIndex.indexChunks(chunks);
+      throw new Error(`Embedding 失败，已降级关键词索引：${message}`);
     }
     chunks.forEach((chunk, index) => {
       chunk.embedding = embeddings[index];

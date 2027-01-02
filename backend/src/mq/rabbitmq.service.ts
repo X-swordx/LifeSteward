@@ -28,7 +28,7 @@ import {
 const DEFAULT_URL = 'amqp://guest:guest@localhost:5672';
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 
-/** 消费者处理函数：成功即 ack，抛错即 nack（不重回队列） */
+/** 消费者处理函数：成功即 ack，抛错按退避延迟重试，超过上限才丢弃 */
 export type RabbitMqMessageHandler = (
   message: ConsumeMessage,
 ) => Promise<void> | void;
@@ -48,6 +48,9 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private readonly enabled: boolean;
   private readonly url: string;
   private readonly connectTimeoutMs: number;
+  private readonly consumeMaxRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
 
   private connection: AmqpConnectionManager | null = null;
   private channel: ChannelWrapper | null = null;
@@ -74,6 +77,22 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       Number.isFinite(timeout) && timeout > 0
         ? timeout
         : DEFAULT_CONNECT_TIMEOUT_MS;
+
+    const maxRetries = Number(
+      config.get<string>('RABBITMQ_CONSUME_MAX_RETRIES', '8'),
+    );
+    this.consumeMaxRetries =
+      Number.isFinite(maxRetries) && maxRetries >= 0 ? Math.trunc(maxRetries) : 8;
+    const baseDelay = Number(
+      config.get<string>('RABBITMQ_CONSUME_RETRY_BASE_MS', '60000'),
+    );
+    this.retryBaseDelayMs =
+      Number.isFinite(baseDelay) && baseDelay > 0 ? baseDelay : 60_000;
+    const maxDelay = Number(
+      config.get<string>('RABBITMQ_CONSUME_RETRY_MAX_MS', '900000'),
+    );
+    this.retryMaxDelayMs =
+      Number.isFinite(maxDelay) && maxDelay > 0 ? maxDelay : 900_000;
   }
 
   async onModuleInit(): Promise<void> {
@@ -243,13 +262,100 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       // 处理成功才 ack；提前 ack 会在处理失败时丢任务。
       ch.ack(message);
     } catch (error) {
+      if (this.scheduleRetry(ch, queue, message, error)) {
+        return;
+      }
       this.logger.error(
-        `消费失败 queue=${queue}：${this.errorMessage(error)}`,
+        `消费失败 queue=${queue}（已达最大重试次数，丢弃）：${this.errorMessage(error)}`,
         error instanceof Error ? error.stack : undefined,
       );
       // 不重回队列，避免毒消息无限循环。
       ch.nack(message, false, false);
     }
+  }
+
+  /**
+   * 延迟重试：把原消息带 x-retry-count 头重新投回队列默认交换机。
+   * 原消息在重投成功后才 ack；若进程重启，未 ack 的消息会由 broker 重新投递。
+   */
+  private scheduleRetry(
+    ch: ConfirmChannel,
+    queue: string,
+    message: ConsumeMessage,
+    error: unknown,
+  ): boolean {
+    const headers = (message.properties?.headers ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const rawCount = Number(headers['x-retry-count'] ?? 0);
+    const retryCount =
+      Number.isFinite(rawCount) && rawCount > 0 ? Math.trunc(rawCount) : 0;
+    if (retryCount >= this.consumeMaxRetries) {
+      return false;
+    }
+
+    const delayMs = Math.min(
+      this.retryBaseDelayMs * 2 ** retryCount,
+      this.retryMaxDelayMs,
+    );
+    this.logger.warn(
+      `消费失败 queue=${queue}，${delayMs}ms 后第 ${retryCount + 1}/` +
+        `${this.consumeMaxRetries} 次重试：${this.errorMessage(error)}`,
+    );
+
+    const timer = setTimeout(() => {
+      if (!this.channel) {
+        return;
+      }
+      const nextHeaders = {
+        ...headers,
+        'x-retry-count': retryCount + 1,
+      };
+      try {
+        ch.publish(
+          '',
+          queue,
+          message.content,
+          {
+            persistent: true,
+            contentType:
+              message.properties?.contentType ?? 'application/json',
+            headers: nextHeaders,
+            timestamp: Math.floor(Date.now() / 1000),
+          },
+          (err) => {
+            if (err) {
+              this.logger.error(
+                `重试消息投递失败 queue=${queue}：${this.errorMessage(err)}`,
+              );
+              try {
+                ch.nack(message, false, false);
+              } catch {
+                // channel 已关闭时由 broker 自动重回队列
+              }
+              return;
+            }
+            try {
+              ch.ack(message);
+            } catch {
+              // 同上
+            }
+          },
+        );
+      } catch (publishError) {
+        this.logger.error(
+          `重试消息投递异常 queue=${queue}：${this.errorMessage(publishError)}`,
+        );
+        try {
+          ch.nack(message, false, true);
+        } catch {
+          // channel 已关闭时由 broker 自动重回队列
+        }
+      }
+    }, delayMs);
+    timer.unref?.();
+    return true;
   }
 
   private async waitForConnect(): Promise<void> {
