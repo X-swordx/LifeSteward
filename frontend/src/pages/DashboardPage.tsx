@@ -7,13 +7,14 @@ import {
   ApartmentOutlined,
   DeleteOutlined,
   DownOutlined,
-  HistoryOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MessageOutlined,
   PlusOutlined,
   SearchOutlined,
   SendOutlined,
 } from '@ant-design/icons'
-import { App, Button, Drawer, Empty, Input, Segmented, Tabs, message } from 'antd'
+import { App, Button, Empty, Input, Segmented, Tabs, message } from 'antd'
 import { aiApi } from '../api'
 import { ApiError } from '../api/client'
 import { getAccessToken, useAuth } from '../auth'
@@ -46,10 +47,11 @@ export default function DashboardPage() {
   const sessionId = params.get('session') || undefined
 
   const [sessions, setSessions] = useState<ChatSession[]>([])
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<Mode>('ask')
   const [query, setQuery] = useState('')
+  const [searchKeyword, setSearchKeyword] = useState('')
   const [querySeq, setQuerySeq] = useState(0)
   const [submitted, setSubmitted] = useState(false)
   const [activeTab, setActiveTab] = useState<ResultTab>('answer')
@@ -143,6 +145,7 @@ export default function DashboardPage() {
         const lastUser = [...rows].reverse().find((row) => row.role === 'user')
         if (lastUser?.content) {
           setQuery(lastUser.content)
+          setSearchKeyword(lastUser.content)
           setQuerySeq((k) => k + 1)
         }
       })
@@ -241,6 +244,7 @@ export default function DashboardPage() {
     if (!q || busy) return
     setInput('')
     setQuery(q)
+    setSearchKeyword(q)
     setQuerySeq((k) => k + 1)
     setSubmitted(true)
     setActiveTab('answer')
@@ -257,9 +261,16 @@ export default function DashboardPage() {
     }
     setInput('')
     setQuery(text)
+    setSearchKeyword(text)
     setQuerySeq((k) => k + 1)
     setSubmitted(true)
     setActiveTab(mode === 'search' ? 'search' : 'graph')
+  }
+
+  function submitSearch() {
+    const kw = searchKeyword.trim()
+    if (!kw) return
+    setQuerySeq((k) => k + 1)
   }
 
   function onInputKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -277,10 +288,10 @@ export default function DashboardPage() {
     loadedSessionRef.current = undefined
     setMessages([])
     setQuery('')
+    setSearchKeyword('')
     setSubmitted(false)
     setInput('')
     setActiveTab('answer')
-    setHistoryOpen(false)
     navigate('/dashboard', { replace: true })
   }
 
@@ -292,7 +303,6 @@ export default function DashboardPage() {
     loadedSessionRef.current = undefined
     setSubmitted(true)
     setActiveTab('answer')
-    setHistoryOpen(false)
     navigate(`/dashboard?session=${id}`)
   }
 
@@ -324,221 +334,264 @@ export default function DashboardPage() {
 
   const placeholder =
     mode === 'ask'
-      ? '问点什么，或粘贴一段文字…'
+      ? '有想问的事就告诉管家，或粘贴一段文字…'
       : mode === 'search'
-        ? '输入关键词，搜索你有权限的文档…'
-        : '输入关键词，查看相关实体与关系…'
+        ? '输入关键词，让管家帮你翻翻知识库…'
+        : '输入关键词，看看它和哪些人、事、知识相连…'
+
+  const activeSession = sessions.find((s) => s.id === sessionId)
+  const topbarTitle =
+    activeSession?.title ||
+    (submitted
+      ? mode === 'search'
+        ? '搜文档'
+        : mode === 'graph'
+          ? '看图谱'
+          : '新对话'
+      : '新对话')
+
+  const composer = (
+    <div className={`kh-ask-box${heroMode ? '' : ' docked'}`}>
+      <Input.TextArea
+        className="kh-ask-input"
+        autoFocus
+        variant="borderless"
+        autoSize={{ minRows: 2, maxRows: 6 }}
+        placeholder={placeholder}
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={onInputKeyDown}
+      />
+      <div className="kh-ask-actions">
+        <Segmented
+          value={mode}
+          onChange={(v) => setMode(v as Mode)}
+          options={[
+            { label: '问管家', value: 'ask', icon: <MessageOutlined /> },
+            { label: '搜文档', value: 'search', icon: <SearchOutlined /> },
+            { label: '看图谱', value: 'graph', icon: <ApartmentOutlined /> },
+          ]}
+        />
+        <div className="kh-ask-send">
+          <span className="kh-ask-hint">Enter 发送 · Shift + Enter 换行</span>
+          {streaming ? (
+            <Button size="large" onClick={() => void stop()}>
+              停止
+            </Button>
+          ) : (
+            <Button
+              type="primary"
+              size="large"
+              icon={<SendOutlined />}
+              disabled={!input.trim() || busy}
+              onClick={handleSubmit}
+            >
+              发送
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
 
   return (
-    <div className={`kh-home${heroMode ? ' hero' : ' compact'}`}>
-      {!heroMode ? (
-        <div className="kh-home-bar">
-          <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
-            历史对话
-          </Button>
-          <Button icon={<PlusOutlined />} disabled={busy} onClick={startNew}>
-            新对话
-          </Button>
-        </div>
-      ) : (
-        <div className="kh-home-bar kh-home-bar-hero">
-          <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>
-            历史对话
-          </Button>
-        </div>
-      )}
-
-      <section className="kh-hero">
-        <div className="kh-greeting">
-          <h1>
-            {greeting}，{displayName(user)}
-          </h1>
-          <p>你的知识管家，随时可以问</p>
-        </div>
-
-        <div className="kh-ask-box">
-          <Input.TextArea
-            className="kh-ask-input"
-            autoFocus
-            variant="borderless"
-            autoSize={{ minRows: 2, maxRows: 6 }}
-            placeholder={placeholder}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onInputKeyDown}
-          />
-          <div className="kh-ask-actions">
-            <Segmented
-              value={mode}
-              onChange={(v) => setMode(v as Mode)}
-              options={[
-                { label: '问管家', value: 'ask', icon: <MessageOutlined /> },
-                { label: '搜文档', value: 'search', icon: <SearchOutlined /> },
-                { label: '看图谱', value: 'graph', icon: <ApartmentOutlined /> },
-              ]}
-            />
-            <div className="kh-ask-send">
-              <span className="kh-ask-hint">Enter 发送 · Shift + Enter 换行</span>
-              {streaming ? (
-                <Button size="large" onClick={() => void stop()}>
-                  停止
-                </Button>
-              ) : (
-                <Button
-                  type="primary"
-                  size="large"
-                  icon={<SendOutlined />}
-                  disabled={!input.trim() || busy}
-                  onClick={handleSubmit}
-                >
-                  发送
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {heroMode ? (
-          <div className="kh-quick">
-            {QUICK_PROMPTS.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                className="kh-quick-item"
-                onClick={() => setInput(prompt)}
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </section>
-
-      {submitted ? (
-        <section className="kh-results">
-          <Tabs
-            activeKey={activeTab}
-            onChange={(key) => setActiveTab(key as ResultTab)}
-            items={[
-              { key: 'answer', label: '回答' },
-              { key: 'search', label: '搜索' },
-              { key: 'graph', label: '图谱' },
-            ]}
-          />
-          <div className="kh-results-body">
-            {activeTab === 'answer' ? (
-              <div className="kh-home-chat">
-                <div className="kh-chat-log-wrap">
-                  <div
-                    className="kh-chat-log"
-                    ref={logRef}
-                    onScroll={onLogScroll}
-                    onWheel={onLogWheel}
-                    onTouchStart={onLogTouchStart}
-                    onTouchMove={onLogTouchMove}
-                  >
-                    {messages.length === 0 ? (
-                      <div className="kh-answer-empty">
-                        <Empty
-                          image={Empty.PRESENTED_IMAGE_SIMPLE}
-                          description={
-                            query
-                              ? `还没有问答，让管家回答「${query}」？`
-                              : '输入问题开始一段对话'
-                          }
-                        >
-                          {query ? (
-                            <Button type="primary" onClick={() => void askText(query)}>
-                              让管家回答
-                            </Button>
-                          ) : null}
-                        </Empty>
-                      </div>
-                    ) : (
-                      messages.map((m, i) => {
-                        const liveAssistant =
-                          streaming && m.role === 'assistant' && i === messages.length - 1
-                        return (
-                          <div key={m.id} className={`kh-bubble ${m.role}`}>
-                            <ChatMessageParts
-                              messageId={m.id}
-                              parts={m.parts}
-                              role={m.role}
-                              showSources={!liveAssistant}
-                            />
-                          </div>
-                        )
-                      })
-                    )}
-                    {error ? <div className="kh-chat-error">{error.message}</div> : null}
-                  </div>
-                  {showJump ? (
-                    <Button
-                      className="kh-chat-jump"
-                      size="small"
-                      icon={<DownOutlined />}
-                      onClick={jumpToBottom}
-                    >
-                      回到底部
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-            {activeTab === 'search' ? (
-              query ? (
-                <SearchResultPanel keyword={query} searchKey={querySeq} embedded pageSize={8} />
-              ) : (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先输入关键词" />
-              )
-            ) : null}
-            {activeTab === 'graph' ? (
-              query ? (
-                <GraphPage embedded keyword={query} />
-              ) : (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先输入关键词" />
-              )
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
-      <Drawer
-        title="历史对话"
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        size={340}
-        className="kh-history-drawer"
-        extra={
+    <div className={`kh-chat-layout${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
+      <aside className="kh-chat-sidebar">
+        <div className="kh-chat-sidebar-head">
           <Button
-            type="primary"
-            size="small"
+            className="kh-new-chat"
             icon={<PlusOutlined />}
+            block
             disabled={busy}
             onClick={startNew}
           >
             新对话
           </Button>
-        }
-      >
-        {sessions.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有会话" />
-        ) : (
-          sessions.map((s) => (
-            <div
-              key={s.id}
-              className={`kh-chat-session-item${sessionId === s.id ? ' active' : ''}${busy ? ' disabled' : ''}`}
-              onClick={() => switchSession(s.id)}
-            >
-              <div className="kh-chat-session-title">{s.title}</div>
-              <div className="kh-chat-session-meta">
-                <span>{formatTime(s.updatedAt)}</span>
-                <DeleteOutlined onClick={(e) => onRemove(s.id, e)} />
+        </div>
+        <div className="kh-chat-sidebar-label">历史对话</div>
+        <div className="kh-chat-sidebar-list">
+          {sessions.length === 0 ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有会话" />
+          ) : (
+            sessions.map((s) => (
+              <div
+                key={s.id}
+                className={`kh-chat-session-item${sessionId === s.id ? ' active' : ''}${busy ? ' disabled' : ''}`}
+                onClick={() => switchSession(s.id)}
+              >
+                <div className="kh-chat-session-title">{s.title}</div>
+                <div className="kh-chat-session-meta">
+                  <span>{formatTime(s.updatedAt)}</span>
+                  <DeleteOutlined onClick={(e) => onRemove(s.id, e)} />
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
+
+      <section className="kh-chat-main">
+        <div className="kh-chat-topbar">
+          <Button
+            type="text"
+            className="kh-chat-sidebar-toggle"
+            icon={sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+            onClick={() => setSidebarOpen((v) => !v)}
+            aria-label={sidebarOpen ? '收起历史对话' : '展开历史对话'}
+          />
+          <span className="kh-chat-topbar-title">{topbarTitle}</span>
+        </div>
+
+        {!submitted ? (
+          <div className="kh-chat-hero">
+            <div className="kh-chat-hero-inner">
+              <div className="kh-greeting">
+                <h1>
+                  {greeting}，{displayName(user)}
+                </h1>
+                <p>你的知识管家，随时可以问</p>
+              </div>
+              {composer}
+              <div className="kh-quick">
+                {QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="kh-quick-item"
+                    onClick={() => setInput(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
               </div>
             </div>
-          ))
+          </div>
+        ) : (
+          <>
+            <div className="kh-chat-stage">
+              <Tabs
+                className="kh-chat-tabs"
+                activeKey={activeTab}
+                onChange={(key) => setActiveTab(key as ResultTab)}
+                items={[
+                  { key: 'answer', label: '回答' },
+                  { key: 'search', label: '搜索' },
+                  { key: 'graph', label: '图谱' },
+                ]}
+              />
+              <div className="kh-chat-stage-body">
+                {activeTab === 'answer' ? (
+                  <div className="kh-home-chat">
+                    <div className="kh-chat-log-wrap">
+                      <div
+                        className="kh-chat-log"
+                        ref={logRef}
+                        onScroll={onLogScroll}
+                        onWheel={onLogWheel}
+                        onTouchStart={onLogTouchStart}
+                        onTouchMove={onLogTouchMove}
+                      >
+                        {messages.length === 0 ? (
+                          <div className="kh-answer-empty">
+                            <Empty
+                              image={Empty.PRESENTED_IMAGE_SIMPLE}
+                              description={
+                                query
+                                  ? `还没有问答，让管家回答「${query}」？`
+                                  : '输入问题开始一段对话'
+                              }
+                            >
+                              {query ? (
+                                <Button type="primary" onClick={() => void askText(query)}>
+                                  让管家回答
+                                </Button>
+                              ) : null}
+                            </Empty>
+                          </div>
+                        ) : (
+                          messages.map((m, i) => {
+                            const liveAssistant =
+                              streaming && m.role === 'assistant' && i === messages.length - 1
+                            return (
+                              <div key={m.id} className={`kh-bubble ${m.role}`}>
+                                <ChatMessageParts
+                                  messageId={m.id}
+                                  parts={m.parts}
+                                  role={m.role}
+                                  showSources={!liveAssistant}
+                                />
+                              </div>
+                            )
+                          })
+                        )}
+                        {error ? <div className="kh-chat-error">{error.message}</div> : null}
+                      </div>
+                      {showJump ? (
+                        <Button
+                          className="kh-chat-jump"
+                          size="small"
+                          icon={<DownOutlined />}
+                          onClick={jumpToBottom}
+                        >
+                          回到底部
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+                {activeTab === 'search' ? (
+                  <div className="kh-chat-tab-scroll">
+                    <div className="kh-chat-searchbar">
+                      <Input
+                        size="large"
+                        prefix={<SearchOutlined />}
+                        placeholder="输入关键词，搜索你有权限的文档（用更短的关键词更容易命中）"
+                        value={searchKeyword}
+                        onChange={(e) => setSearchKeyword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault()
+                            submitSearch()
+                          }
+                        }}
+                      />
+                      <Button
+                        type="primary"
+                        size="large"
+                        icon={<SearchOutlined />}
+                        disabled={!searchKeyword.trim()}
+                        onClick={submitSearch}
+                      >
+                        搜索
+                      </Button>
+                    </div>
+                    {searchKeyword.trim() ? (
+                      <SearchResultPanel
+                        keyword={searchKeyword}
+                        searchKey={querySeq}
+                        embedded
+                        pageSize={8}
+                      />
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先输入关键词" />
+                    )}
+                  </div>
+                ) : null}
+                {activeTab === 'graph' ? (
+                  <div className="kh-chat-tab-scroll">
+                    {query ? (
+                      <GraphPage embedded keyword={query} />
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先输入关键词" />
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            <div className="kh-chat-dock">{composer}</div>
+          </>
         )}
-      </Drawer>
+      </section>
     </div>
   )
 }
