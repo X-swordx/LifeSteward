@@ -41,6 +41,7 @@ import {
 } from '../askValidation'
 import { ApiError } from '../../api/client'
 import { citedSources } from '../../components/ChatMessageParts'
+import { groupCiteItems } from '../../components/SourceCiteList'
 import type { KhUIMessage } from '../../components/ChatMessageParts'
 import type { ChatSource, DocumentItem } from '../../types'
 
@@ -400,6 +401,25 @@ describe('askValidation', () => {
     expect(citedSources(sources, '答案见 [1]。')).toEqual([sources[0]])
     expect(citedSources(sources, '没有引用')).toEqual([])
     expect(citedSources(sources, '[3]')).toEqual([])
+  })
+
+  it('groups citations of the same document into one card', () => {
+    const groups = groupCiteItems([
+      { index: 1, documentId: 'd1', documentTitle: '文档一' },
+      { index: 2, documentId: 'd1', documentTitle: '文档一' },
+      { index: 3, documentId: 'd2', documentTitle: '文档二' },
+    ])
+    expect(groups).toHaveLength(2)
+    expect(groups[0]).toMatchObject({
+      documentId: 'd1',
+      index: 1,
+      indexes: [1, 2],
+    })
+    expect(groups[1]).toMatchObject({
+      documentId: 'd2',
+      index: 3,
+      indexes: [3],
+    })
   })
 
   it('builds session urls and formats times', () => {
