@@ -57,3 +57,12 @@ createRoot(document.getElementById('root')!).render(
     </AntdApp>
   </ConfigProvider>,
 )
+
+// 注册 Service Worker，满足 Android Chrome 的「安装应用」条件；仅生产环境注册，避免干扰本地热更新。
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      /* 注册失败不影响页面使用 */
+    })
+  })
+}

@@ -143,6 +143,7 @@ NEO4J_PAGECACHE=256m
 - **Elasticsearch 启动失败**：检查 `vm.max_map_count` 是否 ≥ 262144；查看 `docker compose --env-file .env.prod -f docker-compose.prod.yml logs es`。
 - **IK 中文分词插件下载失败**：构建脚本已容错，应用会回退到 standard analyzer；搜索仍可用但中文分词效果差。网络恢复后重建 `es`：`docker compose --env-file .env.prod -f docker-compose.prod.yml build --no-cache es && docker compose --env-file .env.prod -f docker-compose.prod.yml up -d es`。
 - **上传的图片 / 附件打不开（403）**：确认 `RUSTFS_PUBLIC_URL` 为 `https://<DOMAIN>/rustfs`（未设置时默认如此），且通过域名访问而不是直接访问 8080。
+- **手机上无法「安装到桌面」**：Android Chrome 只在 HTTPS 下允许安装，需用 `https://<DOMAIN>` 打开（`http://<NAS_IP>:8080` 不行），且不要在微信 / 飞书等内置浏览器里操作；用 Chrome 打开后从右上角菜单选「安装应用 / 添加到主屏幕」。若之前装过旧版本图标或打不开独立窗口，卸载旧快捷方式后重新安装。
 - **流式问答中途断开**：确认入口经过的是 `web` 容器的 Nginx（已关闭 `proxy_buffering`）；若在 Caddy 外再加一层代理，也要关闭响应缓冲。
 - **NAS 上 `git pull` 冲突**：部署目录只用来部署，不要直接在上面改代码；执行 `git reset --hard origin/main` 后再运行更新脚本（不影响 `./data` 和 `.env.prod`）。
 - **MongoDB 启动失败（ARMv8.0 机型）**：绿联 DH2300（RK3576）等 ARMv8.0 机型缺少 `mongo:7` 依赖的 ARMv8.2 指令，编排固定使用 `mongo:4.4.18`，健康检查相应使用 `mongo` 命令；不要自行改回 `mongo:7-jammy`。
