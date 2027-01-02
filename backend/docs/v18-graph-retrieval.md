@@ -889,7 +889,7 @@ const messages: ChatMessage[] = [
 ```ts
 function systemForPlan(plan: ChatRoutePlan): string {
   let prompt =
-    '你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。' +
+    '你是人生管家，必须按 Agentic RAG 循环作答，不要跳步。' +
     '结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。' +
     `本轮意图：${plan.label}。`;
   if (plan.allowRetrieve && plan.allowGraph) {

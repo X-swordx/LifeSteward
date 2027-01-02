@@ -9,7 +9,6 @@ import { ChatQueryRewriteService } from './chat-query-rewrite.service.js';
 import { ChatLongMemoryService } from './chat-long-memory.service.js';
 import { HybridRetrievalService } from './hybrid-retrieval.service.js';
 import { RerankerService } from './reranker.service.js';
-import { WebSearchService } from './web-search.service.js';
 
 @Module({
   imports: [PipelineModule],
@@ -23,7 +22,6 @@ import { WebSearchService } from './web-search.service.js';
     ChatShortMemoryService,
     ChatQueryRewriteService,
     ChatLongMemoryService,
-    WebSearchService,
   ],
 })
 export class AiModule {}

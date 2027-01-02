@@ -109,7 +109,7 @@ describe('ChatQueryRewriteService', () => {
       expect(body.temperature).toBe(0);
       expect(body.response_format).toEqual({ type: 'json_object' });
       expect(body.messages[0].role).toBe('system');
-      expect(body.messages[0].content).toContain('意图与检索改写器');
+      expect(body.messages[0].content).toContain('文档检索意图与查询改写器');
       expect(body.messages[0].content).toContain('graph_queries');
       expect(body.messages[1].content).toBe('当前问题：那这个找谁？');
     });
@@ -141,15 +141,9 @@ describe('ChatQueryRewriteService', () => {
       expect(body.messages[1].content).toContain('当前问题：那这个找谁？');
     });
 
-    it.each([
-      ['chitchat', '闲聊', false, false],
-      ['profile', '个人偏好', false, false],
-      ['kb', '知识库', true, false],
-      ['web', '联网搜索', false, true],
-      ['kb_then_web', '知识库，不足则联网', true, true],
-    ] as const)(
-      '意图 %s 映射为正确开关',
-      async (intent, label, allowRetrieve, allowWeb) => {
+    it.each(['chitchat', 'profile', 'kb', 'web', 'kb_then_web'] as const)(
+      '模型返回 %s 意图也统一归为文档库检索',
+      async (intent) => {
         vi.stubGlobal(
           'fetch',
           vi.fn().mockResolvedValue(
@@ -163,48 +157,47 @@ describe('ChatQueryRewriteService', () => {
         );
 
         await expect(service.classify('原问题', [])).resolves.toEqual({
-          intent,
-          label,
+          intent: 'kb',
+          label: '知识库',
           query: '独立查询',
           graphQueries: [],
-          allowRetrieve,
-          allowGraph: allowRetrieve,
-          allowWeb,
+          allowRetrieve: true,
+          allowGraph: true,
+          allowWeb: false,
         });
       },
     );
 
-    it('kb / kb_then_web 解析 graph_queries 并 trim / 过滤空串', async () => {
-      for (const intent of ['kb', 'kb_then_web'] as const) {
-        vi.stubGlobal(
-          'fetch',
-          vi.fn().mockResolvedValue(
-            completion(
-              JSON.stringify({
-                intent,
-                standalone_query: '发票如何报销',
-                graph_queries: [' 发票 ', '', '报销', '差旅'],
-              }),
-            ),
+    it('解析 graph_queries 并 trim / 过滤空串', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          completion(
+            JSON.stringify({
+              intent: 'kb',
+              standalone_query: '发票如何报销',
+              graph_queries: [' 发票 ', '', '报销', '差旅'],
+            }),
           ),
-        );
-        const service = new ChatQueryRewriteService(
-          createConfig({ OPENAI_API_KEY: 'key' }),
-        );
+        ),
+      );
+      const service = new ChatQueryRewriteService(
+        createConfig({ OPENAI_API_KEY: 'key' }),
+      );
 
-        await expect(service.classify('发票如何报销', [])).resolves.toMatchObject(
-          {
-            intent,
-            query: '发票如何报销',
-            graphQueries: ['发票', '报销', '差旅'],
-            allowRetrieve: true,
-            allowGraph: true,
-          },
-        );
-      }
+      await expect(service.classify('发票如何报销', [])).resolves.toMatchObject(
+        {
+          intent: 'kb',
+          query: '发票如何报销',
+          graphQueries: ['发票', '报销', '差旅'],
+          allowRetrieve: true,
+          allowGraph: true,
+          allowWeb: false,
+        },
+      );
     });
 
-    it('非 kb 意图即使模型返回 graph_queries 也清空', async () => {
+    it('模型返回 web 意图时也保留 graph_queries 并走文档库检索', async () => {
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue(
@@ -212,7 +205,7 @@ describe('ChatQueryRewriteService', () => {
             JSON.stringify({
               intent: 'web',
               standalone_query: '今日汇率',
-              graph_queries: ['发票', '报销'],
+              graph_queries: ['汇率'],
             }),
           ),
         ),
@@ -222,11 +215,11 @@ describe('ChatQueryRewriteService', () => {
       );
 
       await expect(service.classify('汇率多少', [])).resolves.toMatchObject({
-        intent: 'web',
-        graphQueries: [],
-        allowRetrieve: false,
-        allowGraph: false,
-        allowWeb: true,
+        intent: 'kb',
+        graphQueries: ['汇率'],
+        allowRetrieve: true,
+        allowGraph: true,
+        allowWeb: false,
       });
     });
 
@@ -272,12 +265,12 @@ describe('ChatQueryRewriteService', () => {
       );
 
       await expect(service.classify('原问题', history)).resolves.toEqual({
-        intent: 'chitchat',
-        label: '闲聊',
+        intent: 'kb',
+        label: '知识库',
         query: '原问题',
         graphQueries: [],
-        allowRetrieve: false,
-        allowGraph: false,
+        allowRetrieve: true,
+        allowGraph: true,
         allowWeb: false,
       });
     });
@@ -355,7 +348,7 @@ describe('ChatQueryRewriteService', () => {
 
       await expect(service.rewrite('汇率多少', history)).resolves.toEqual({
         query: '今日汇率',
-        needRetrieve: false,
+        needRetrieve: true,
       });
     });
   });

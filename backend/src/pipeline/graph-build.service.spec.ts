@@ -267,7 +267,7 @@ describe('GraphBuildService.retrieveForChat 与格式化辅助', () => {
     };
     expect(formatGraphContext(entitiesOnly)).toBe('实体：发票、报销');
     expect(formatGraphSystemText(entitiesOnly)).toContain('【本轮知识图谱】');
-    expect(formatGraphSystemText(entitiesOnly)).toContain('不能当制度原文');
+    expect(formatGraphSystemText(entitiesOnly)).toContain('不能当资料原文');
 
     const withRelations: GraphChatHit = {
       query: '发票 / 报销',
@@ -283,7 +283,7 @@ describe('GraphBuildService.retrieveForChat 与格式化辅助', () => {
     );
     expect(formatGraphSystemText(withRelations)).toBe(
       '【本轮知识图谱】\n关系：\n- 差旅 → 报销（关联）\n来源文档：差旅报销制度\n\n' +
-        '以上只说明实体之间的关系，不能当制度原文；制度/流程以知识库检索资料为准。',
+        '以上只说明实体之间的关系，不能当资料原文；具体内容以知识库检索资料为准。',
     );
   });
 

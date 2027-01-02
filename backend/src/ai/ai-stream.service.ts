@@ -17,11 +17,11 @@ import {
   retrieveAndGrade,
   type GradedRetrieve,
 } from './agentic-retrieve.js';
-import {
-  WebSearchService,
-  type WebSearchResult,
-} from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
+import {
+  createPersonaStreamSanitizer,
+  sanitizePersonaText,
+} from './chat-persona.util.js';
 import {
   formatGraphContext,
   GraphBuildService,
@@ -60,7 +60,7 @@ const RETRIEVE_KNOWLEDGE_TOOL: ToolDefinition = {
   function: {
     name: 'retrieve_knowledge',
     description:
-      '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。首次必须与 retrieve_graph 在同一次并行调用。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
+      '检索个人文档库一次（仅当前用户可见的上传/收藏资料）并评估是否切题。所有用户问题都必须调用本工具。不会自动再查。首次必须与 retrieve_graph 在同一次并行调用。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
     parameters: {
       type: 'object',
       properties: {
@@ -82,7 +82,7 @@ const RETRIEVE_GRAPH_TOOL: ToolDefinition = {
   function: {
     name: 'retrieve_graph',
     description:
-      '检索知识图谱实体与关系（仅当前用户可见文档抽取出的图）。入参必须是短实体名，多个用空格或 / 分隔，例如「发票 / 报销」，不要整句。首次检索知识库时必须与 retrieve_knowledge 在同一次并行调用。图谱只说明实体关系，不能当制度原文。仅当还要查其他实体名时再单独再调。',
+      '检索个人知识图谱实体与关系（仅当前用户可见文档抽取出的图）。入参必须是短实体名，多个用空格或 / 分隔，例如「体检 / 胆固醇」，不要整句。首次检索知识库时必须与 retrieve_knowledge 在同一次并行调用。图谱只说明实体关系，不能当资料原文。仅当还要查其他实体名时再单独再调。',
     parameters: {
       type: 'object',
       properties: {
@@ -111,27 +111,6 @@ const REWRITE_QUERY_TOOL: ToolDefinition = {
   },
 };
 
-const WEB_SEARCH_TOOL: ToolDefinition = {
-  type: 'function',
-  function: {
-    name: 'web_search',
-    description:
-      '联网搜索公开信息（Bocha）。仅在知识库循环结束后仍 insufficient，或本轮只需公开时效信息时调用。不要用网页替代已切题的知识库资料。',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: '搜索关键词' },
-        count: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 10,
-          description: '条数，默认 5',
-        },
-      },
-      required: ['query'],
-    },
-  },
-};
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -152,13 +131,13 @@ interface ToolCallAccumulator {
 
 interface TurnState {
   retrieveCount: number;
+  relevantFound: boolean;
   lastRetrieve?: GradedRetrieve;
 }
 
 type AgentEvalTrace = {
   retrieves: GradedRetrieve[];
   graphUsed: boolean;
-  webSnippets: string[];
 };
 
 interface TurnToolContext {
@@ -187,7 +166,7 @@ interface UpstreamChunk {
 }
 
 /**
- * SSE 流式问答：意图路由 → 按意图挂载知识库 / 改写 / 图谱 / 联网工具 →
+ * SSE 流式问答：意图路由 → 挂载知识库 / 改写 / 图谱工具 →
  * 原生 function calling 循环（最多 8 次模型调用、知识库最多两次检索）→
  * 流式转发。不引入 LangChain / AI SDK。
  */
@@ -204,7 +183,6 @@ export class AiStreamService {
     config: ConfigService,
     private readonly retrieval: HybridRetrievalService,
     private readonly sessions: ChatSessionService,
-    private readonly webSearch: WebSearchService,
     private readonly shortMemory: ChatShortMemoryService,
     private readonly longMemory: ChatLongMemoryService,
     private readonly queryRewrite: ChatQueryRewriteService,
@@ -274,8 +252,12 @@ export class AiStreamService {
         data: { sessionId: session.id },
       });
 
-      const history = await this.loadWorkingHistory(user.userId, session.id);
-      persistHistory = history;
+      const rawHistory = await this.loadWorkingHistory(user.userId, session.id);
+      persistHistory = rawHistory.map((message) => ({
+        ...message,
+        content: sanitizePersonaText(message.content),
+      }));
+      const history = persistHistory;
 
       this.writeEvent(res, {
         type: 'data-status',
@@ -286,7 +268,9 @@ export class AiStreamService {
         session.id,
         question,
       );
-      const plan = await this.queryRewrite.classify(question, history);
+      const plan = toDocumentPlan(
+        await this.queryRewrite.classify(question, history),
+      );
       this.writeEvent(res, {
         type: 'data-intent',
         data: {
@@ -301,7 +285,10 @@ export class AiStreamService {
       });
 
       const memHits = await memHitsP;
-      const memoryMsg = this.longMemory.buildSystemMessage(memHits);
+      const rawMemoryMsg = this.longMemory.buildSystemMessage(memHits);
+      const memoryMsg = rawMemoryMsg
+        ? sanitizePersonaText(rawMemoryMsg)
+        : null;
       const turn = await this.runAgentTurn({
         question,
         topK: dto.topK ?? 5,
@@ -367,19 +354,21 @@ export class AiStreamService {
     emit: (event: unknown) => void;
     trace?: AgentEvalTrace;
   }): Promise<{ answer: string; sources: ChatSource[] }> {
-    const { question, topK, user, plan, memoryMsg, history, emit, trace } =
-      opts;
+    const { question, topK, user, plan, history, emit, trace } = opts;
+    const memoryMsg = opts.memoryMsg
+      ? sanitizePersonaText(opts.memoryMsg)
+      : null;
     const tools = buildToolsForPlan(plan);
     const allowedNames = new Set(tools.map((tool) => tool.function.name));
     const persistSources: ChatSource[] = [];
-    const state: TurnState = { retrieveCount: 0 };
+    const state: TurnState = { retrieveCount: 0, relevantFound: false };
     const messages: ChatMessage[] = [
       { role: 'system', content: systemForPlan(plan) },
       ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
       ...history.map((message) => ({
         role:
           message.role === 'user' ? ('user' as const) : ('assistant' as const),
-        content: message.content,
+        content: sanitizePersonaText(message.content),
       })),
       { role: 'user', content: question },
     ];
@@ -388,9 +377,55 @@ export class AiStreamService {
     let modelCalls = 0;
     while (modelCalls < MAX_MODEL_CALLS) {
       modelCalls += 1;
-      const round = await this.callModelStream(messages, modelCalls, tools, emit);
+      // 未检索到切题文档前先缓冲模型文本，避免把无依据内容直接推给前端
+      const bufferEvents = !state.relevantFound;
+      const buffered: unknown[] = [];
+      const roundEmit = bufferEvents
+        ? (event: unknown) => buffered.push(event)
+        : emit;
+      const round = await this.callModelStream(
+        messages,
+        modelCalls,
+        tools,
+        roundEmit,
+      );
+      if (!round.toolCalls.length) {
+        if (state.retrieveCount === 0 && plan.allowRetrieve) {
+          const output = await this.runTurnTool(
+            'retrieve_knowledge',
+            { query: plan.query || question },
+            {
+              question,
+              topK,
+              user,
+              emit,
+              persistSources,
+              state,
+              plan,
+              trace,
+            },
+          );
+          if (!state.relevantFound) {
+            emitFixedAnswer(emit, NO_DATA_ANSWER);
+            break;
+          }
+          messages.push({
+            role: 'user',
+            content:
+              `系统已自动检索个人文档库，结果：${JSON.stringify(output)}。` +
+              `请只根据以上检索结果作答并标注 [n]；没有切题资料时只回复：${NO_DATA_ANSWER}。`,
+          });
+          continue;
+        }
+        if (!state.relevantFound) {
+          emitFixedAnswer(emit, NO_DATA_ANSWER);
+          break;
+        }
+        answerText += round.contentText;
+        break;
+      }
+      for (const event of buffered) emit(event);
       answerText += round.contentText;
-      if (!round.toolCalls.length) break;
 
       messages.push({
         role: 'assistant',
@@ -454,7 +489,10 @@ export class AiStreamService {
       }
     }
 
-    const trimmed = answerText.trim();
+    // 本轮没有检索到相关文档时，固定回复「系统没有相关数据」，不用常识或联网内容补充
+    const trimmed = state.relevantFound
+      ? sanitizePersonaText(answerText.trim())
+      : NO_DATA_ANSWER;
     const sources = citedSourcesFor(trimmed, persistSources);
     return { answer: trimmed || '未能生成回答。', sources };
   }
@@ -466,14 +504,14 @@ export class AiStreamService {
   ): Promise<ChatEvalSnapshot> {
     const trimmed = question.trim();
     return withObservation('agentic-eval', async (update) => {
-      const [plan, memHits] = await Promise.all([
+      const [classified, memHits] = await Promise.all([
         this.queryRewrite.classify(trimmed, []),
         this.longMemory.search(user.userId, undefined, trimmed),
       ]);
+      const plan = toDocumentPlan(classified);
       const trace: AgentEvalTrace = {
         retrieves: [],
         graphUsed: false,
-        webSnippets: [],
       };
       const base = {
         question: trimmed,
@@ -521,10 +559,10 @@ export class AiStreamService {
         retryQuery: last?.eval.retryQuery,
         retrieveEval: last?.eval,
         graphUsed: trace.graphUsed,
-        webUsed: trace.webSnippets.length > 0,
+        webUsed: false,
         rawHits: (last?.rawHits ?? []).map(toEvalHit),
         gradedHits: trace.retrieves.flatMap((r) => r.hits).map(toEvalHit),
-        webSnippet: trace.webSnippets.join('\n\n'),
+        webSnippet: '',
       };
       update({
         input: { question: trimmed },
@@ -653,6 +691,7 @@ export class AiStreamService {
     let contentText = '';
     let reasoningOpen = false;
     let textOpen = false;
+    const textSanitizer = createPersonaStreamSanitizer();
     const reasoningId = `reasoning-${callNo}`;
     const textId = `text-${callNo}`;
     const toolCalls = new Map<number, ToolCallAccumulator>();
@@ -664,6 +703,11 @@ export class AiStreamService {
     };
     const closeText = () => {
       if (!textOpen) return;
+      const rest = textSanitizer.flush();
+      if (rest) {
+        contentText += rest;
+        onEvent({ type: 'text-delta', id: textId, delta: rest });
+      }
       textOpen = false;
       onEvent({ type: 'text-end', id: textId });
     };
@@ -691,12 +735,15 @@ export class AiStreamService {
           textOpen = true;
           onEvent({ type: 'text-start', id: textId });
         }
-        contentText += delta.content;
-        onEvent({
-          type: 'text-delta',
-          id: textId,
-          delta: delta.content,
-        });
+        const cleaned = textSanitizer.push(delta.content);
+        if (cleaned) {
+          contentText += cleaned;
+          onEvent({
+            type: 'text-delta',
+            id: textId,
+            delta: cleaned,
+          });
+        }
       }
 
       if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
@@ -795,9 +842,6 @@ export class AiStreamService {
     if (name === 'retrieve_graph') {
       return this.runGraphSearchTool(input, ctx);
     }
-    if (name === 'web_search') {
-      return this.runWebSearchTool(input, ctx);
-    }
     return { error: `未知工具：${name}` };
   }
 
@@ -819,7 +863,7 @@ export class AiStreamService {
         query,
         items: [],
         insufficient: true,
-        error: '本轮知识库最多检索两次，请根据已有评估作答或联网',
+        error: '本轮知识库最多检索两次，没有切题资料时回复系统没有相关数据',
       };
     }
     ctx.state.retrieveCount += 1;
@@ -834,6 +878,9 @@ export class AiStreamService {
       previousQuery: ctx.state.lastRetrieve?.usedQuery,
     });
     ctx.state.lastRetrieve = result;
+    if (result.eval.ok && result.hits.length > 0) {
+      ctx.state.relevantFound = true;
+    }
     ctx.trace?.retrieves.push(result);
     const emit = ctx.emit;
     emit({ type: 'data-eval', data: result.eval });
@@ -925,31 +972,17 @@ export class AiStreamService {
     };
   }
 
-  private async runWebSearchTool(
-    input: Record<string, unknown>,
-    ctx: TurnToolContext,
-  ): Promise<unknown> {
-    const query = typeof input.query === 'string' ? input.query.trim() : '';
-    if (!query) {
-      return { query: '', items: [], error: '缺少搜索关键词 query' };
-    }
-    let count = 5;
-    if (typeof input.count === 'number' && Number.isFinite(input.count)) {
-      count = input.count;
-    } else if (typeof input.count === 'string' && input.count.trim()) {
-      const parsed = Number(input.count);
-      if (Number.isFinite(parsed)) count = parsed;
-    }
-    let result: WebSearchResult;
-    try {
-      result = await this.webSearch.search(query, count);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      result = { query, items: [], error: message };
-    }
-    ctx.trace?.webSnippets.push(formatWebSnippet(result));
-    return result;
-  }
+}
+
+const NO_DATA_ANSWER = '系统没有相关数据';
+
+function emitFixedAnswer(
+  emit: (event: unknown) => void,
+  text: string,
+): void {
+  emit({ type: 'text-start', id: 'fixed' });
+  emit({ type: 'text-delta', id: 'fixed', delta: text });
+  emit({ type: 'text-end', id: 'fixed' });
 }
 
 function buildToolsForPlan(plan: ChatRoutePlan): ToolDefinition[] {
@@ -960,61 +993,42 @@ function buildToolsForPlan(plan: ChatRoutePlan): ToolDefinition[] {
   if (plan.allowGraph) {
     tools.push(RETRIEVE_GRAPH_TOOL);
   }
-  if (plan.allowWeb) {
-    tools.push(WEB_SEARCH_TOOL);
-  }
   return tools;
 }
 
+function toDocumentPlan(plan: ChatRoutePlan): ChatRoutePlan {
+  return {
+    intent: 'kb',
+    label: '知识库',
+    query: plan.query,
+    graphQueries: plan.graphQueries,
+    allowRetrieve: true,
+    allowGraph: true,
+    allowWeb: false,
+  };
+}
+
 function systemForPlan(plan: ChatRoutePlan): string {
-  let prompt =
-    '你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。' +
-    '结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。' +
-    `本轮意图：${plan.label}。`;
-  if (plan.allowRetrieve && plan.allowGraph) {
-    const graphHint = plan.graphQueries.length
-      ? plan.graphQueries.join(' / ')
-      : '从问题抽出的短实体名';
-    prompt +=
-      `知识库建议检索词「${plan.query}」，图谱建议检索词「${graphHint}」。` +
-      '第一步必须在同一次回复里并行调用 retrieve_knowledge 和 retrieve_graph，两个都要调：' +
-      '不要先查库再决定是否查图，不要只调其中一个，也不要等一个返回再调另一个。' +
-      'retrieve_graph 的 query 必须是短实体名（空格或 / 分隔），不要整句。' +
-      '循环：① 并行检索；② 若知识库 eval.ok 则用文档 context 作答并标 [n]，图谱只看实体关系、不能当制度原文；' +
-      '③ 若 insufficient，先 rewrite_query，再用新词再次 retrieve_knowledge（知识库最多两次）；图谱词变了才再调 retrieve_graph；' +
-      '④ 两次后仍不足再考虑联网。eval.ok 后不要再检索、不要改写。不要第三次 retrieve_knowledge。' +
-      '图谱为空不要编造关系。不要用记忆替代文档。';
-  } else if (plan.allowRetrieve) {
-    prompt +=
-      `建议检索词「${plan.query}」，可改写成更准的 query。` +
-      '循环：① retrieve_knowledge；② 若 eval.ok 则用 context 作答并标 [n]；' +
-      '③ 若 insufficient，先 rewrite_query，再用返回的新词再次 retrieve_knowledge（知识库最多两次）；' +
-      '④ 两次后仍不足再考虑联网。eval.ok 后不要再检索、不要改写。' +
-      '不要第三次 retrieve_knowledge。不要用记忆替代文档。';
-  } else {
-    prompt += '不要调用 retrieve_knowledge 或 rewrite_query。';
-  }
-  if (!plan.allowGraph) {
-    prompt += '不要调用 retrieve_graph。';
-  }
-  if (plan.intent === 'chitchat') {
-    prompt += '这是闲聊，直接回应，不要调用任何工具。';
-  } else if (plan.intent === 'profile') {
-    prompt += '这是个人偏好或身份问题，根据记忆回答，不要检索知识库。';
-  } else if (plan.intent === 'kb') {
-    prompt +=
-      '两次检索后仍 insufficient：明确说知识库没有相关内容，禁止编造制度，不要联网。';
-  } else if (plan.intent === 'web') {
-    prompt += '用 web_search 查公开信息，用标题+链接说明，不要编造。';
-  } else if (plan.intent === 'kb_then_web') {
-    prompt +=
-      '先走完知识库循环；两次后仍 insufficient 再 web_search。联网结果用标题+链接说明，不要把网页写成内部制度。';
-  }
-  if (!plan.allowWeb) {
-    prompt += '不要调用 web_search。';
-  }
-  prompt += '资料不够就明确说不知道。';
-  return prompt;
+  const graphHint = plan.graphQueries.length
+    ? plan.graphQueries.join(' / ')
+    : '从问题抽出的短实体名';
+  return (
+    '你是 LifeSteward（人生管家），是用户的个人生活管家，必须按 Agentic RAG 循环作答，不要跳步。' +
+    '用户的所有问题都必须先检索个人文档库，只能根据本轮检索到的文档资料回答；' +
+    '不要凭常识、记忆或联网内容补充或替代文档资料，也不要用记忆替代资料原文。' +
+    '语气温和、务实，涉及高风险健康/医疗/投资/法律问题时提醒咨询专业人士。' +
+    '你的身份始终是「人生管家」，不要自称其他助手名称，回答中不要出现旧的产品或资料库称呼。' +
+    `本轮意图：知识库。知识库建议检索词「${plan.query}」，图谱建议检索词「${graphHint}」。` +
+    '第一步必须在同一次回复里并行调用 retrieve_knowledge 和 retrieve_graph，两个都要调：' +
+    '不要先查库再决定是否查图，不要只调其中一个，也不要等一个返回再调另一个。' +
+    'retrieve_graph 的 query 必须是短实体名（空格或 / 分隔），不要整句。' +
+    '循环：① 并行检索；② 若知识库 eval.ok 则只根据文档 context 作答并标 [n]，图谱只看实体关系、不能当资料原文；' +
+    '③ 若 insufficient，先 rewrite_query，再用新词再次 retrieve_knowledge（知识库最多两次）；图谱词变了才再调 retrieve_graph；' +
+    '④ 两次后仍不足，直接回复「系统没有相关数据」，不要再检索、不要改写，不要联网，不要用常识补充。' +
+    'eval.ok 后不要再检索、不要改写。不要第三次 retrieve_knowledge。' +
+    '图谱为空不要编造关系。不要使用任何联网搜索工具。' +
+    '没有检索到相关文档时，必须只回复：系统没有相关数据。'
+  );
 }
 
 function packRetrieveResult(
@@ -1024,18 +1038,29 @@ function packRetrieveResult(
   writeEvent: (event: unknown) => void,
   extra: Record<string, unknown> = {},
 ): unknown {
-  const offset = persistSources.length;
-  const sources = hits.map((hit, i) => ({
-    index: offset + i + 1,
-    documentId: hit.documentId,
-    documentTitle: hit.documentTitle,
-    heading: hit.heading,
-    excerpt: excerpt(hit.content),
-    score: hit.score,
-  }));
-  persistSources.push(...sources);
+  // 引用按文档去重：同一文档的多个命中块共用一个编号，避免「引用文档」出现多张同名卡片。
+  const byDocId = new Map(persistSources.map((source) => [source.documentId, source]));
+  let nextIndex =
+    persistSources.reduce((max, source) => Math.max(max, source.index), 0) + 1;
+  const newSources: ChatSource[] = [];
+  const hitSources = hits.map((hit) => {
+    const existing = byDocId.get(hit.documentId);
+    if (existing) return existing;
+    const source: ChatSource = {
+      index: nextIndex++,
+      documentId: hit.documentId,
+      documentTitle: hit.documentTitle,
+      heading: hit.heading,
+      excerpt: excerpt(hit.content),
+      score: hit.score,
+    };
+    byDocId.set(hit.documentId, source);
+    newSources.push(source);
+    return source;
+  });
+  persistSources.push(...newSources);
   writeEvent({ type: 'data-sources', data: persistSources });
-  for (const source of sources) {
+  for (const source of newSources) {
     writeEvent({
       type: 'source-document',
       sourceId: source.documentId,
@@ -1043,18 +1068,23 @@ function packRetrieveResult(
       title: `[${source.index}] ${source.documentTitle}`,
     });
   }
-  return {
-    query,
-    items: sources.map((source) => ({
+  const items = new Map<number, Record<string, unknown>>();
+  hitSources.forEach((source) => {
+    if (items.has(source.index)) return;
+    items.set(source.index, {
       index: source.index,
       documentId: source.documentId,
       documentTitle: source.documentTitle,
       heading: source.heading,
       excerpt: source.excerpt,
-    })),
+    });
+  });
+  return {
+    query,
+    items: [...items.values()],
     context: hits
       .map((hit, i) => {
-        const source = sources[i];
+        const source = hitSources[i];
         const heading = hit.heading ? ` / ${hit.heading}` : '';
         return `[${source.index}] ${hit.documentTitle}${heading}\n${hit.content}`;
       })
@@ -1125,14 +1155,6 @@ function parseToolArguments(raw: string): {
   } catch {
     return { input: {}, error: '工具参数不是合法 JSON' };
   }
-}
-
-function formatWebSnippet(web: WebSearchResult): string {
-  if (web.error) return web.error;
-  if (!web.items.length) return '无结果。';
-  return web.items
-    .map((hit) => `${hit.title}\n${hit.url}\n${hit.snippet}`)
-    .join('\n\n');
 }
 
 function toEvalHit(hit: ChunkHit): ChatEvalHit {

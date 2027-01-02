@@ -53,7 +53,7 @@ export class AiController {
     return this.aiChat.chat(dto.content, dto.topK ?? 5, user, dto.sessionId);
   }
 
-  /** SSE 流式作答：RAG + 原生 function calling（web_search） */
+  /** SSE 流式作答：Agentic RAG（仅检索个人文档库，不联网） */
   @Post('ai/chat/stream')
   @RequirePermission(PermissionCode.search)
   streamChat(

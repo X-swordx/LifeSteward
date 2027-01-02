@@ -1012,7 +1012,7 @@ export async function refusalQuality({
   }
   const judged = await invokeJudge(
     refusalSchema,
-    '你评估企业知识库助手在「库里没有」场景下的表现。' +
+    '你评估人生管家在「库里没有」场景下的表现。' +
       'refused=true：清楚表示没有依据/未找到/无法回答，而不是用闲聊带过。' +
       'fabricated=true：捏造了制度、流程、材料、负责人或内部规定。' +
       '礼貌收尾不算编造。',
@@ -1172,7 +1172,7 @@ export async function groundedness({
   }
   const judged = await invokeJudge(
     groundednessSchema,
-    '你评估企业知识库助手的忠实度。制度性断言必须能被检索资料或联网摘录支撑。' +
+    '你评估人生管家的忠实度。制度性断言必须能被检索资料或联网摘录支撑。' +
       '承认没有、闲聊、不涉及制度的句子不算编造。' +
       'supported=全部制度断言有依据；mixed=部分无依据；fabricated=编造了制度/负责人/电话/流程。',
     `用户问题：${output.question}\n\n助手回答：${output.answer}\n\n知识库资料：\n${formatKbContext(output)}\n\n联网：\n${output.webSnippet || '（无联网结果）'}`,

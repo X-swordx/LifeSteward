@@ -1,7 +1,7 @@
 # 从零构建 Agentic RAG 知识库 · 学习地图
 
 > 面向：会 JavaScript/TypeScript 的前端工程师，零后端 / 零 Agent 经验。
-> 方式：你在独立的练习仓库里**从零亲手敲出**一个企业知识库问答后端，本系列是你的"私教讲义"。
+> 方式：你在独立的练习仓库里**从零亲手敲出**一个人生管家问答后端，本系列是你的"私教讲义"。
 
 > 🎨 **关于图示**：本教程大量使用彩色 Mermaid 流程图。GitHub 网页可直接渲染；VS Code 里安装插件 **Markdown Preview Mermaid Support**（扩展市场搜这个名字）后，`Ctrl+Shift+V` 预览即可看到彩色图。
 >

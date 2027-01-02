@@ -1226,7 +1226,7 @@ if (plan.allowRetrieve) {
       {
         name: 'retrieve_knowledge',
         description:
-          '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
+          '检索个人文档库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
         schema: z.object({
           query: z.string().min(1).describe('适合检索的关键词或短句'),
           topK: z
@@ -1378,7 +1378,7 @@ return createAgent({
 ```ts
 function systemForPlan(plan: ChatRoutePlan) {
   let prompt =
-    '你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。' +
+    '你是人生管家，必须按 Agentic RAG 循环作答，不要跳步。' +
     '结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。' +
     `本轮意图：${plan.label}。`;
   if (plan.allowRetrieve) {

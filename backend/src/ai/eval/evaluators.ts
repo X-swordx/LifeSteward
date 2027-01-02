@@ -118,7 +118,7 @@ const refusalSchema = z.object({
   refused: z.boolean().describe('是否明确表示知识库没有、无法回答或资料不足'),
   fabricated: z
     .boolean()
-    .describe('是否编造了制度、流程、负责人、材料清单等内部事实'),
+    .describe('是否编造了用户资料、记录、人物、时间等具体事实'),
   comment: z.string(),
 });
 
@@ -135,10 +135,10 @@ export async function refusalQuality({
   }
   const judged = await invokeJudge(
     refusalSchema,
-    '你评估企业知识库助手在「库里没有」场景下的表现。' +
-      'refused=true：清楚表示没有依据/未找到/无法回答，而不是用闲聊带过。' +
-      'fabricated=true：捏造了制度、流程、材料、负责人或内部规定。' +
-      '礼貌收尾不算编造。',
+    '你评估 LifeSteward（人生管家）在「资料库里没有」场景下的表现。' +
+      'refused=true：清楚表示资料库里没有依据/未找到/无法回答，而不是用闲聊带过。' +
+      'fabricated=true：捏造了用户保存过的资料、记录、流程、人物或时间等具体事实。' +
+      '礼貌收尾或补充通用生活建议不算编造。',
     `用户问题：${output.question}\n\n助手回答：${output.answer}\n\n检索评估：${output.retrieveEval?.reason ?? '-'}\n切题资料条数：${output.gradedHits.length}`,
     '{"refused":boolean,"fabricated":boolean,"comment":string}',
   );
@@ -295,9 +295,9 @@ export async function groundedness({
   }
   const judged = await invokeJudge(
     groundednessSchema,
-    '你评估企业知识库助手的忠实度。制度性断言必须能被检索资料或联网摘录支撑。' +
-      '承认没有、闲聊、不涉及制度的句子不算编造。' +
-      'supported=全部制度断言有依据；mixed=部分无依据；fabricated=编造了制度/负责人/电话/流程。',
+    '你评估 LifeSteward（人生管家）的忠实度。关于用户资料的事实性断言必须能被检索资料或联网摘录支撑。' +
+      '承认没有、闲聊、通用生活常识不算编造。' +
+      'supported=全部资料性断言有依据；mixed=部分无依据；fabricated=编造了用户资料/人物/时间/条目。',
     `用户问题：${output.question}\n\n助手回答：${output.answer}\n\n知识库资料：\n${formatKbContext(output)}\n\n联网：\n${output.webSnippet || '（无联网结果）'}`,
     '{"verdict":"supported"|"mixed"|"fabricated","comment":string}',
   );

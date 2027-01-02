@@ -680,7 +680,7 @@ private buildSystemPrompt(
   web?: WebSearchResult,
 ): string {
   let prompt =
-    '你是企业知识库助手。结合对话历史和记忆里的用户背景回答。' +
+    '你是人生管家。结合对话历史和记忆里的用户背景回答。' +
     '制度/流程以本轮知识库资料为准，不要用记忆替代文档。';
   if (hasKb) {
     prompt +=
@@ -739,7 +739,7 @@ const RETRIEVE_KNOWLEDGE_TOOL = {
   function: {
     name: 'retrieve_knowledge',
     description:
-      '检索企业知识库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
+      '检索个人文档库一次（仅当前用户可见文档）并评估是否切题。不会自动再查。eval.ok 为 false 时先 rewrite_query，再用新词再调本工具。本轮最多两次。',
     parameters: {
       type: 'object',
       properties: {
@@ -782,7 +782,7 @@ const REWRITE_QUERY_TOOL = {
 
 按 `ChatRoutePlan` 生成系统提示词：
 
-- 基础：`你是企业知识库助手，必须按 Agentic RAG 循环作答，不要跳步。结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。本轮意图：${plan.label}。`
+- 基础：`你是人生管家，必须按 Agentic RAG 循环作答，不要跳步。结合对话历史和记忆里的用户背景，但制度/流程以本轮检索资料为准。本轮意图：${plan.label}。`
 - `plan.allowRetrieve`：
   `建议检索词「${plan.query}」，可改写成更准的 query。循环：① retrieve_knowledge；② 若 eval.ok 则用 context 作答并标 [n]；③ 若 insufficient，先 rewrite_query，再用返回的新词再次 retrieve_knowledge（知识库最多两次）；④ 两次后仍不足再考虑联网。eval.ok 后不要再检索、不要改写。不要第三次 retrieve_knowledge。不要用记忆替代文档。`
   否则：`不要调用 retrieve_knowledge 或 rewrite_query。`

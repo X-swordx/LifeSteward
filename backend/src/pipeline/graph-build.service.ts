@@ -59,7 +59,7 @@ export function formatGraphSystemText(hit: GraphChatHit): string {
   if (!body) return '';
   return (
     `【本轮知识图谱】\n${body}\n\n` +
-    '以上只说明实体之间的关系，不能当制度原文；制度/流程以知识库检索资料为准。'
+    '以上只说明实体之间的关系，不能当资料原文；具体内容以知识库检索资料为准。'
   );
 }
 

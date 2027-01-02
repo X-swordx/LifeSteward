@@ -16,7 +16,6 @@ import type {
 } from './chat-query-rewrite.service.js';
 import type { WorkingMessage } from './chat-memory.util.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
-import type { WebSearchService } from './web-search.service.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import { accessFromUser } from '../document/document-access.js';
 import type { ChatStreamDto } from './dto/chat-stream.dto.js';
@@ -146,7 +145,6 @@ function createDeps(opts?: {
     createConfig(values),
     retrieval as unknown as HybridRetrievalService,
     sessions as unknown as ChatSessionService,
-    webSearch as unknown as WebSearchService,
     shortMemory as unknown as ChatShortMemoryService,
     longMemory as unknown as ChatLongMemoryService,
     queryRewrite as unknown as ChatQueryRewriteService,
@@ -351,7 +349,11 @@ describe('AiStreamService', () => {
 
   it('取最后一条 user 消息并拼接 text parts，忽略前文与其它类型', async () => {
     const { service, retrieval, sessions } = createDeps();
-    const fetchMock = vi.fn().mockResolvedValue(textStream({ content: '回答。' }));
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(textStream({ content: '回答。' })),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
@@ -372,7 +374,11 @@ describe('AiStreamService', () => {
       res,
     );
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalledWith(
+      '新问题',
+      5,
+      expect.any(Object),
+    );
     const body = requestBody(fetchMock);
     expect(body.messages.at(-1)?.content).toBe('新问题');
     expect(sessions.appendTurn).toHaveBeenCalledWith(
@@ -469,7 +475,7 @@ describe('AiStreamService', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('正常流：思考 / 正文分片、事件顺序、上游 body 正确（不预检索）', async () => {
+  it('正常流：模型未先调工具时自动补检索，再流式输出思考 / 正文', async () => {
     const { service, retrieval, sessions } = createDeps();
     const raw = [
       chunk({ reasoning_content: '先看' }),
@@ -478,12 +484,13 @@ describe('AiStreamService', () => {
       chunk({ content: '答案。' }),
       'data: [DONE]\n\n',
     ].join('');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(textStream({ content: '未检索的回答。' }))
+      .mockResolvedValue(
         upstreamResponse([raw.slice(0, 11), raw.slice(11, 37), raw.slice(37)]),
-      ),
-    );
+      );
+    vi.stubGlobal('fetch', fetchMock);
     const { res, chunks, headers, state } = createRes();
 
     await service.streamChat(ask('年假几天'), user(), res);
@@ -494,6 +501,10 @@ describe('AiStreamService', () => {
       'data-session',
       'data-status',
       'data-intent',
+      'data-eval',
+      'data-sources',
+      'source-document',
+      'source-document',
       'reasoning-start',
       'reasoning-delta',
       'reasoning-delta',
@@ -505,7 +516,7 @@ describe('AiStreamService', () => {
       'finish',
       '[DONE]',
     ]);
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalledTimes(1);
     expect(headers['content-type']).toBe('text/event-stream; charset=utf-8');
     expect(headers['cache-control']).toBe('no-cache, no-transform');
     expect(headers['x-accel-buffering']).toBe('no');
@@ -520,9 +531,6 @@ describe('AiStreamService', () => {
       .map((e) => (e as { delta: string }).delta);
     expect(textDeltas).toEqual(['根据资料，', '答案。']);
 
-    const fetchMock = vi.mocked(fetch);
-    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://llm.example/v1/chat/completions');
     const body = requestBody(fetchMock);
     expect(body.model).toBe('stub-model');
     expect(body.stream).toBe(true);
@@ -547,6 +555,10 @@ describe('AiStreamService', () => {
       '并行调用 retrieve_knowledge 和 retrieve_graph',
     );
     expect(body.messages[1].content).toBe('年假几天');
+    const secondBody = requestBody(fetchMock, 1);
+    expect(secondBody.messages.at(-1)?.content).toContain(
+      '系统已自动检索个人文档库',
+    );
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       's-new',
@@ -562,7 +574,9 @@ describe('AiStreamService', () => {
       'fetch',
       vi
         .fn()
+        .mockResolvedValueOnce(textStream({ content: '预检索回答一。' }))
         .mockResolvedValueOnce(textStream({ content: '没有标注来源。' }))
+        .mockResolvedValueOnce(textStream({ content: '预检索回答二。' }))
         .mockResolvedValueOnce(textStream({ content: '越界 [9]。' })),
     );
 
@@ -756,6 +770,54 @@ describe('AiStreamService', () => {
     );
   });
 
+  it('同一文档多个命中块共用一个引用编号，引用文档只保留一张卡片', async () => {
+    const { service, retrieval } = createDeps();
+    retrieval.retrieve.mockResolvedValueOnce([
+      { ...hit('a1', '动作一'), documentId: 'doc-a', documentTitle: '文档-a' },
+      { ...hit('a2', '动作二'), documentId: 'doc-a', documentTitle: '文档-a' },
+      { ...hit('b1', '其他内容'), documentId: 'doc-b', documentTitle: '文档-b' },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call_r1',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"减肥动作"}',
+        }),
+      )
+      .mockResolvedValueOnce(textStream({ content: '可练动作一、二 [1]，另见 [2]。' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res, chunks } = createRes();
+
+    await service.streamChat(ask('减肥动作推荐'), user(), res);
+
+    const { events } = sseEvents(chunks);
+    const sourcesEvents = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'data-sources',
+    ) as Array<{ data: Array<{ index: number; documentId: string }> }>;
+    expect(sourcesEvents).toHaveLength(1);
+    expect(sourcesEvents[0].data.map((s) => s.index)).toEqual([1, 2]);
+    expect(sourcesEvents[0].data.map((s) => s.documentId)).toEqual([
+      'doc-a',
+      'doc-b',
+    ]);
+    const sourceDocs = events.filter(
+      (e) => e !== '[DONE]' && e.type === 'source-document',
+    ) as Array<Record<string, unknown>>;
+    expect(sourceDocs.map((e) => e.title)).toEqual([
+      '[1] 文档-a',
+      '[2] 文档-b',
+    ]);
+    const outputEvent = events.find(
+      (e) => e !== '[DONE]' && e.type === 'tool-output-available',
+    ) as { output: { items: Array<{ index: number }>; context: string } };
+    expect(outputEvent.output.items.map((item) => item.index)).toEqual([1, 2]);
+    expect(outputEvent.output.context).toContain('[1] 文档-a\n动作一');
+    expect(outputEvent.output.context).toContain('[1] 文档-a\n动作二');
+    expect(outputEvent.output.context).toContain('[2] 文档-b\n其他内容');
+  });
+
   it('两轮检索：首轮不切题 → rewrite_query → 再查切题（retried_ok）', async () => {
     const { service, retrieval, sessions, queryRewrite } = createDeps();
     const firstHit = hit('a');
@@ -913,7 +975,7 @@ describe('AiStreamService', () => {
       query: '第三次',
       items: [],
       insufficient: true,
-      error: '本轮知识库最多检索两次，请根据已有评估作答或联网',
+      error: '本轮知识库最多检索两次，没有切题资料时回复系统没有相关数据',
     });
   });
 
@@ -1119,12 +1181,12 @@ describe('AiStreamService', () => {
       'u-1',
       's-new',
       '年假',
-      '检索暂时不可用。',
+      '系统没有相关数据',
       [],
     );
   });
 
-  it('web 意图：只挂 web_search，工具循环执行并返回 items', async () => {
+  it('web 意图也统一按文档库检索：只挂三个工具，不调用联网', async () => {
     const { service, retrieval, sessions, webSearch, queryRewrite } =
       createDeps();
     queryRewrite.classify.mockResolvedValue(webPlan('最新政策'));
@@ -1133,22 +1195,24 @@ describe('AiStreamService', () => {
       .mockResolvedValueOnce(
         toolStream({
           id: 'call_1',
-          name: 'web_search',
-          arguments: '{"query":"最新政策","count":2}',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"最新政策"}',
         }),
       )
-      .mockResolvedValueOnce(textStream({ content: '网页显示新政策 [1]。' }));
+      .mockResolvedValueOnce(textStream({ content: '资料显示新政策 [1]。' }));
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
 
     await service.streamChat(ask('联网查最新政策'), user(), res);
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
-    expect(webSearch.search).toHaveBeenCalledWith('最新政策', 2);
+    expect(retrieval.retrieve).toHaveBeenCalled();
+    expect(webSearch.search).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const firstBody = requestBody(fetchMock, 0);
     expect(firstBody.tools?.map((tool) => tool.function.name)).toEqual([
-      'web_search',
+      'retrieve_knowledge',
+      'rewrite_query',
+      'retrieve_graph',
     ]);
     expect(firstBody.messages.at(-1)?.content).toBe('联网查最新政策');
     const { events, types } = sseEvents(chunks);
@@ -1156,18 +1220,18 @@ describe('AiStreamService', () => {
       (e) => e !== '[DONE]' && e.type === 'data-intent',
     ) as { data: Record<string, unknown> };
     expect(intentEvent.data).toEqual({
-      intent: 'web',
-      label: '联网搜索',
+      intent: 'kb',
+      label: '知识库',
       query: '最新政策',
       graphQueries: [],
-      allowRetrieve: false,
-      allowGraph: false,
-      allowWeb: true,
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
     });
     expect(types.slice(-9)).toEqual([
-      'tool-input-start',
-      'tool-input-delta',
-      'tool-input-available',
+      'data-sources',
+      'source-document',
+      'source-document',
       'tool-output-available',
       'text-start',
       'text-delta',
@@ -1177,8 +1241,8 @@ describe('AiStreamService', () => {
     ]);
     const outputEvent = events.find(
       (e) => e !== '[DONE]' && e.type === 'tool-output-available',
-    ) as { output: { items: Array<{ title: string }> } };
-    expect(outputEvent.output.items[0].title).toBe('网页');
+    ) as { output: { items: Array<{ documentTitle: string }> } };
+    expect(outputEvent.output.items[0].documentTitle).toBe('文档-a');
 
     const secondBody = requestBody(fetchMock, 1);
     expect(secondBody.messages.map((m) => m.role)).toEqual([
@@ -1189,24 +1253,29 @@ describe('AiStreamService', () => {
     ]);
     expect(secondBody.messages[2].tool_calls?.[0].id).toBe('call_1');
     expect(secondBody.messages[2].tool_calls?.[0].function.name).toBe(
-      'web_search',
+      'retrieve_knowledge',
     );
     expect(secondBody.messages[3].tool_call_id).toBe('call_1');
-    const toolPayload = JSON.parse(
-      secondBody.messages[3].content as string,
-    ) as { items: Array<{ title: string }> };
-    expect(toolPayload.items[0].title).toBe('网页');
 
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       's-new',
       '联网查最新政策',
-      '网页显示新政策 [1]。',
-      [],
+      '资料显示新政策 [1]。',
+      [
+        {
+          index: 1,
+          documentId: 'doc-a',
+          documentTitle: '文档-a',
+          heading: null,
+          excerpt: '正文-a',
+          score: 0.8,
+        },
+      ],
     );
   });
 
-  it('kb_then_web 意图挂载四个工具；库不足后可继续 web_search', async () => {
+  it('kb_then_web 意图也统一只挂三个文档工具，库不足不联网', async () => {
     const { service, retrieval, webSearch, queryRewrite } = createDeps();
     queryRewrite.classify.mockResolvedValue({
       intent: 'kb_then_web',
@@ -1247,16 +1316,9 @@ describe('AiStreamService', () => {
           arguments: '{"query":"汇率制度 公开信息"}',
         }),
       )
-      .mockResolvedValueOnce(
-        toolStream({
-          id: 'web1',
-          name: 'web_search',
-          arguments: '{"query":"今日汇率"}',
-        }),
-      )
-      .mockResolvedValueOnce(textStream({ content: '公开汇率见网页。' }));
+      .mockResolvedValueOnce(textStream({ content: '没有资料。' }));
     vi.stubGlobal('fetch', fetchMock);
-    const { res } = createRes();
+    const { res, chunks } = createRes();
 
     await service.streamChat(ask('今日汇率制度'), user(), res);
 
@@ -1265,19 +1327,22 @@ describe('AiStreamService', () => {
       'retrieve_knowledge',
       'rewrite_query',
       'retrieve_graph',
-      'web_search',
     ]);
     expect(retrieval.retrieve).toHaveBeenCalledTimes(2);
-    expect(webSearch.search).toHaveBeenCalledWith('今日汇率', 5);
+    expect(webSearch.search).not.toHaveBeenCalled();
+    const { events } = sseEvents(chunks);
+    const deltas = events
+      .filter((e) => e !== '[DONE]' && e.type === 'text-delta')
+      .map((e) => (e as { delta: string }).delta);
+    expect(deltas).toEqual(['系统没有相关数据']);
   });
 
   it('工具循环最多调用 8 次模型，超出后直接结束', async () => {
-    const { service, sessions, webSearch, queryRewrite } = createDeps();
-    queryRewrite.classify.mockResolvedValue(webPlan('一直循环'));
+    const { service, sessions, retrieval, webSearch } = createDeps();
     const toolStreamRes = () =>
       toolStream({
         id: 'call_loop',
-        name: 'web_search',
+        name: 'retrieve_knowledge',
         arguments: '{"query":"循环"}',
       });
     const fetchMock = vi.fn(() => Promise.resolve(toolStreamRes()));
@@ -1287,7 +1352,8 @@ describe('AiStreamService', () => {
     await service.streamChat(ask('一直循环'), user(), res);
 
     expect(fetchMock).toHaveBeenCalledTimes(8);
-    expect(webSearch.search).toHaveBeenCalledTimes(8);
+    expect(retrieval.retrieve).toHaveBeenCalledTimes(2);
+    expect(webSearch.search).not.toHaveBeenCalled();
     const { types } = sseEvents(chunks);
     expect(types.slice(-2)).toEqual(['finish', '[DONE]']);
     expect(sessions.appendTurn).toHaveBeenCalledWith(
@@ -1299,26 +1365,31 @@ describe('AiStreamService', () => {
     );
   });
 
-  it('工具参数非法 JSON、未知工具、web_search 抛错都降级为 error 输出', async () => {
-    const { service, sessions, webSearch, queryRewrite } = createDeps();
-    queryRewrite.classify.mockResolvedValue(webPlan('查询'));
+  it('工具参数非法 JSON、未知工具、检索抛错都降级为 error 输出', async () => {
+    const { service, sessions, retrieval } = createDeps();
     const toolRes = (id: string, name: string, args: string) =>
       toolStream({ id, name, arguments: args });
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(toolRes('call_bad', 'web_search', 'not-json'))
-      .mockResolvedValueOnce(textStream({ content: '第一次' }))
+      .mockResolvedValueOnce(toolRes('call_bad', 'retrieve_knowledge', 'not-json'))
+      .mockResolvedValueOnce(textStream({ content: '第一次预检索' }))
+      .mockResolvedValueOnce(textStream({ content: '第一次回答。' }))
       .mockResolvedValueOnce(toolRes('call_unknown', 'other_tool', '{}'))
-      .mockResolvedValueOnce(textStream({ content: '第二次' }))
+      .mockResolvedValueOnce(textStream({ content: '第二次预检索' }))
+      .mockResolvedValueOnce(textStream({ content: '第二次回答。' }))
       .mockResolvedValueOnce(
-        toolRes('call_throw', 'web_search', '{"query":"会失败"}'),
+        toolRes('call_fail', 'retrieve_knowledge', '{"query":"会失败"}'),
       )
-      .mockResolvedValueOnce(textStream({ content: '第三次' }));
+      .mockResolvedValueOnce(textStream({ content: '第三次回答。' }));
     vi.stubGlobal('fetch', fetchMock);
-    webSearch.search.mockRejectedValueOnce(new Error('bocha down'));
+    retrieval.retrieve.mockImplementation((query: string) =>
+      query === '会失败'
+        ? Promise.reject(new Error('es down'))
+        : Promise.resolve([hit('a'), hit('b')]),
+    );
 
     const outputs: unknown[] = [];
-    for (const question of ['非法参数', '未知工具', '搜索抛错']) {
+    for (const question of ['非法参数', '未知工具', '检索抛错']) {
       const { res, chunks } = createRes();
       await service.streamChat(ask(question), user(), res);
       const { events } = sseEvents(chunks);
@@ -1334,16 +1405,18 @@ describe('AiStreamService', () => {
       error: '工具参数不是合法 JSON',
     });
     expect(outputs[1]).toEqual({ error: '未知工具：other_tool' });
-    expect(outputs[2]).toEqual({
-      query: '会失败',
-      items: [],
-      error: 'bocha down',
-    });
-    expect(webSearch.search).toHaveBeenCalledTimes(1);
+    expect(outputs[2]).toEqual(
+      expect.objectContaining({
+        query: '会失败',
+        items: [],
+        error: '检索失败',
+        insufficient: true,
+      }),
+    );
     expect(sessions.appendTurn).toHaveBeenCalledTimes(3);
   });
 
-  it('chitchat 意图：请求体不带 tools / tool_choice，无 data-eval 与 data-sources', async () => {
+  it('chitchat 意图也统一按文档库检索：挂三个工具并产生检索事件', async () => {
     const history: WorkingMessage[] = [
       { role: 'user', content: '之前的问题' },
       { role: 'assistant', content: '之前的回答' },
@@ -1362,7 +1435,7 @@ describe('AiStreamService', () => {
     });
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '不客气。' }));
+      .mockImplementation(() => Promise.resolve(textStream({ content: '不客气。' })));
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
 
@@ -1374,29 +1447,33 @@ describe('AiStreamService', () => {
       res,
     );
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalled();
     expect(webSearch.search).not.toHaveBeenCalled();
     const body = requestBody(fetchMock);
-    expect('tools' in body).toBe(false);
-    expect('tool_choice' in body).toBe(false);
-    expect('parallel_tool_calls' in body).toBe(false);
-    expect(body.messages[0].content).toContain('这是闲聊，直接回应');
-    expect(body.messages[0].content).toContain('不要调用 retrieve_graph。');
+    expect(body.tools?.map((tool) => tool.function.name)).toEqual([
+      'retrieve_knowledge',
+      'rewrite_query',
+      'retrieve_graph',
+    ]);
+    expect(body.tool_choice).toBe('auto');
+    expect(body.messages[0].content).toContain(
+      '只能根据本轮检索到的文档资料回答',
+    );
+    expect(body.messages[0].content).toContain('不要使用任何联网搜索工具');
     expect(body.messages.at(-1)?.content).toBe('好的谢谢');
     const { types, events } = sseEvents(chunks);
-    expect(types).not.toContain('data-eval');
-    expect(types).not.toContain('data-sources');
-    expect(types).not.toContain('data-retrieve');
+    expect(types).toContain('data-eval');
+    expect(types).toContain('data-sources');
     const intentEvent = events.find(
       (e) => e !== '[DONE]' && e.type === 'data-intent',
     ) as { data: Record<string, unknown> };
     expect(intentEvent.data).toEqual({
-      intent: 'chitchat',
-      label: '闲聊',
+      intent: 'kb',
+      label: '知识库',
       query: '好的谢谢',
       graphQueries: [],
-      allowRetrieve: false,
-      allowGraph: false,
+      allowRetrieve: true,
+      allowGraph: true,
       allowWeb: false,
     });
   });
@@ -1426,7 +1503,11 @@ describe('AiStreamService', () => {
     sessions.appendTurn.mockRejectedValue(new Error('db down'));
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(textStream({ content: '回答。' })),
+      vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(textStream({ content: '回答。' })),
+        ),
     );
     const { res, chunks } = createRes();
 
@@ -1456,7 +1537,9 @@ describe('AiStreamService', () => {
     });
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '找总监 [1]。' }));
+      .mockImplementation(() =>
+        Promise.resolve(textStream({ content: '找总监 [1]。' })),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
     const currentUser = user();
@@ -1528,7 +1611,9 @@ describe('AiStreamService', () => {
     ]);
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '新回答。' }));
+      .mockImplementation(() =>
+        Promise.resolve(textStream({ content: '新回答。' })),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const { res } = createRes();
 
@@ -1609,7 +1694,11 @@ describe('AiStreamService', () => {
     sessions.appendTurn.mockRejectedValue(new Error('db down'));
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(textStream({ content: '回答 [1]。' })),
+      vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(textStream({ content: '回答 [1]。' })),
+        ),
     );
     const { res, chunks } = createRes();
 
@@ -1833,35 +1922,39 @@ describe('AiStreamService', () => {
     });
   });
 
-  it('web 意图不挂 retrieve_graph：模型硬调返回未知工具且不查图谱', async () => {
+  it('web 意图也挂载 retrieve_graph，并统一检查文档库与图谱', async () => {
     const { service, graph, queryRewrite } = createDeps();
     queryRewrite.classify.mockResolvedValue(webPlan('最新政策'));
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        toolStream({
-          id: 'call_g1',
-          name: 'retrieve_graph',
-          arguments: '{"query":"发票"}',
-        }),
+        toolStream(
+          {
+            id: 'call_k1',
+            name: 'retrieve_knowledge',
+            arguments: '{"query":"最新政策"}',
+          },
+          {
+            id: 'call_g1',
+            name: 'retrieve_graph',
+            arguments: '{"query":"发票"}',
+          },
+        ),
       )
-      .mockResolvedValueOnce(textStream({ content: '直接回答。' }));
+      .mockResolvedValueOnce(textStream({ content: '直接回答 [1]。' }));
     vi.stubGlobal('fetch', fetchMock);
-    const { res, chunks } = createRes();
+    const { res } = createRes();
 
     await service.streamChat(ask('最新政策'), user(), res);
 
-    expect(graph.retrieveForChat).not.toHaveBeenCalled();
+    expect(graph.retrieveForChat).toHaveBeenCalled();
     const firstBody = requestBody(fetchMock, 0);
     expect(firstBody.tools?.map((tool) => tool.function.name)).toEqual([
-      'web_search',
+      'retrieve_knowledge',
+      'rewrite_query',
+      'retrieve_graph',
     ]);
     expect(firstBody.parallel_tool_calls).toBe(true);
-    const { events } = sseEvents(chunks);
-    const outputEvent = events.find(
-      (e) => e !== '[DONE]' && e.type === 'tool-output-available',
-    ) as { output: unknown };
-    expect(outputEvent.output).toEqual({ error: '未知工具：retrieve_graph' });
   });
 
   it('长期记忆搜索先于 classify 发起；data-intent 在记忆返回前发出', async () => {
@@ -1886,7 +1979,9 @@ describe('AiStreamService', () => {
     });
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(textStream({ content: '回答。' }));
+      .mockImplementation(() =>
+        Promise.resolve(textStream({ content: '回答。' })),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const { res, chunks } = createRes();
 
@@ -1904,7 +1999,7 @@ describe('AiStreamService', () => {
 
     resolveSearch({ user: [], session: [] });
     await pending;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(sseEvents(chunks).types.slice(-3)).toEqual([
       'text-end',
       'finish',
@@ -2093,7 +2188,7 @@ describe('AiStreamService', () => {
       expect(snapshot.retrieveCount).toBe(1);
     });
 
-    it('联网工具被调用时 webUsed=true 且记录 webSnippet', async () => {
+    it('web 意图在评测中也统一走文档库：allowWeb=false 且 webUsed=false', async () => {
       const { service, queryRewrite, webSearch } = createDeps();
       queryRewrite.classify.mockResolvedValue(webPlan('今天汇率'));
       const fetchMock = vi
@@ -2101,23 +2196,25 @@ describe('AiStreamService', () => {
         .mockResolvedValueOnce(
           toolStream({
             id: 'call-1',
-            name: 'web_search',
+            name: 'retrieve_knowledge',
             arguments: JSON.stringify({ query: '今天汇率' }),
           }),
         )
-        .mockResolvedValueOnce(textStream({ content: '汇率 7.1' }));
+        .mockResolvedValueOnce(textStream({ content: '汇率 7.1 [1]' }));
       vi.stubGlobal('fetch', fetchMock);
 
       const snapshot = await service.runForEval('今天汇率', 5, user());
 
-      expect(webSearch.search).toHaveBeenCalledWith('今天汇率', 5);
+      expect(webSearch.search).not.toHaveBeenCalled();
       expect(snapshot).toMatchObject({
-        allowRetrieve: false,
-        allowWeb: true,
-        retrieveCount: 0,
+        intent: 'kb',
+        allowRetrieve: true,
+        allowGraph: true,
+        allowWeb: false,
+        retrieveCount: 1,
         graphUsed: false,
-        webUsed: true,
-        webSnippet: '网页\nhttps://example.com/a\n摘要',
+        webUsed: false,
+        webSnippet: '',
       });
     });
   });
@@ -2148,5 +2245,37 @@ describe('AiStreamService', () => {
     };
     expect(payload.context).toBe(`[1] 文档-long\n${longContent}`);
     expect(payload.context).not.toContain('...');
+  });
+  it('流式模型回答中的旧称呼跨分片也会归一为人生管家', async () => {
+    const { service, sessions } = createDeps();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        toolStream({
+          id: 'call-r',
+          name: 'retrieve_knowledge',
+          arguments: '{"query":"你是谁"}',
+        }),
+      )
+      .mockResolvedValueOnce(
+        upstreamResponse([
+          chunk({ content: '我是企' }),
+          chunk({ content: '业知识' }),
+          chunk({ content: '库助手。' }),
+          'data: [DONE]\n\n',
+        ]),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = createRes();
+
+    await service.streamChat(ask('你是谁'), user(), res);
+
+    expect(sessions.appendTurn).toHaveBeenCalledWith(
+      'u-1',
+      's-new',
+      '你是谁',
+      '我是人生管家。',
+      [],
+    );
   });
 });

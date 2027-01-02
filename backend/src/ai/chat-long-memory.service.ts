@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import { extractCompletionContent, parseJsonObject } from './chat-json.util.js';
+import { sanitizePersonaText } from './chat-persona.util.js';
 
 const memorySchema = z.object({
   write_user: z.boolean(),
@@ -10,26 +11,26 @@ const memorySchema = z.object({
 });
 
 const CLASSIFIER_PROMPT =
-  '你是企业知识库助手的记忆分类器。判断本轮是否有「新事实」要写入 Mem0。\n' +
+  '你是 LifeSteward（人生管家）的记忆分类器。判断本轮是否有「新事实」要写入 Mem0。\n' +
   '\n' +
   '## user 层（跨会话）\n' +
-  '- 用户身份、岗位、所在团队自称\n' +
-  '- 长期偏好：答短一点、只要本团队制度、技术回答带示例\n' +
-  '- 持久约束：过敏、语言、称呼\n' +
+  '- 用户身份、职业、居住地、家庭或社交关系自称\n' +
+  '- 长期目标与偏好：减重/健身目标、作息习惯、饮食禁忌、回答风格（如答短一点、回答带示例）\n' +
+  '- 持久约束：过敏、慢性病、语言、称呼\n' +
   '\n' +
   '## session 层（仅当前会话）\n' +
-  '- 正在排查的问题、本次要写的文档、已确认的下一步\n' +
-  '- 用户说「这次」「本轮」的工作上下文\n' +
+  '- 正在推进的事项、这次要整理或记录的内容、已确认的下一步\n' +
+  '- 用户说「这次」「本轮」的上下文\n' +
   '\n' +
   '## 均不写入\n' +
   '- 寒暄、致谢、纯确认\n' +
-  '- 助手根据知识库/检索资料说出的制度、流程、负责人、系统名（那是文档事实，不是用户记忆）\n' +
-  '- 联网搜索结果、引用编号 [n]\n' +
+  '- 助手根据资料库/检索资料说出的原文、条目、负责人或时间（那是资料事实，不是用户记忆）\n' +
+  '- 文档检索结果、引用编号 [n]\n' +
   '- 无信息增量的复述\n' +
   '\n' +
   '## 原则\n' +
-  '1. 知识库内容永远不要写成 user 记忆\n' +
-  '2. 「这次先看差旅制度第三节」→ session，不要标成 user\n' +
+  '1. 资料库内容永远不要写成 user 记忆\n' +
+  '2. 「这次先看体检报告第三节」→ session，不要标成 user\n' +
   '3. user 与 session 可同时为 true\n' +
   '4. 一次性提问且未产生需跨轮记住的约定 → 均为 false\n' +
   '\n' +
@@ -37,12 +38,12 @@ const CLASSIFIER_PROMPT =
 
 const ADD_INSTRUCTIONS =
   '只用用户说的话抽取记忆，一句完整中文。' +
-  '只保存身份、岗位、偏好、约束，或用户声明的本轮任务。' +
-  '不要保存制度条文、流程、时限、负责人、系统名、引用编号。' +
+  '只保存身份、目标、偏好、约束，或用户声明的本轮任务。' +
+  '不要保存资料原文、具体条目、时间点、人名或引用编号。' +
   '不要译成英文。';
 
 const MEMORY_FOOTER =
-  '以上仅作背景，制度/流程以本轮检索资料为准，不要用记忆替代文档。';
+  '以上仅作背景，涉及用户保存的资料时以本轮检索资料为准，不要用记忆替代原文。';
 
 export type LongMemoryHits = {
   user: string[];
@@ -51,7 +52,7 @@ export type LongMemoryHits = {
 
 /**
  * 对话长期记忆（Mem0 REST，原生 fetch）。未配置 MEM0_API_KEY 时全部跳过。
- * 记忆只用于改写问题和补上下文，不作制度事实来源。
+ * 记忆只用于改写问题和补上下文，不作资料事实来源。
  */
 @Injectable()
 export class ChatLongMemoryService {

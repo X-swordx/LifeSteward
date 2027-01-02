@@ -10,14 +10,11 @@ import { ChatShortMemoryService } from './chat-short-memory.service.js';
 import { ChatLongMemoryService } from './chat-long-memory.service.js';
 import {
   ChatQueryRewriteService,
-  type ChatIntent,
+  type ChatRoutePlan,
 } from './chat-query-rewrite.service.js';
 import { retrieveUntilRelevant } from './agentic-retrieve.js';
-import {
-  WebSearchService,
-  type WebSearchResult,
-} from './web-search.service.js';
 import { dbRowsToMessages, type WorkingMessage } from './chat-memory.util.js';
+import { sanitizePersonaText } from './chat-persona.util.js';
 import {
   formatGraphSystemText,
   GraphBuildService,
@@ -58,8 +55,9 @@ interface LlmMessage {
 }
 
 /**
- * RAG 对话：意图路由 → 检索切题评估 / 不足改写再查 → 按意图联网 →
- * LLM 作答。学习版用原生 fetch 调 OpenAI 兼容 /chat/completions。
+ * RAG 对话：意图路由 → 检索切题评估 / 不足改写再查 → 仅依据文档作答。
+ * 不联网，文档无相关内容时固定回复「系统没有相关数据」。
+ * 学习版用原生 fetch 调 OpenAI 兼容 /chat/completions。
  */
 @Injectable()
 export class AiChatService {
@@ -76,7 +74,6 @@ export class AiChatService {
     private readonly shortMemory: ChatShortMemoryService,
     private readonly longMemory: ChatLongMemoryService,
     private readonly queryRewrite: ChatQueryRewriteService,
-    private readonly webSearch: WebSearchService,
     private readonly graph: GraphBuildService,
   ) {
     this.apiKey =
@@ -142,17 +139,21 @@ export class AiChatService {
   }): Promise<ChatResult> {
     const { trimmed, topK, user, sessionId, persist, includeEval, update } =
       opts;
-    const history = user
+    const rawHistory = user
       ? await this.loadWorkingHistory(user.userId, sessionId)
       : [];
-    const plan = await this.queryRewrite.classify(trimmed, history);
+    const history = rawHistory.map((message) => ({
+      ...message,
+      content: sanitizePersonaText(message.content),
+    }));
+    const plan = toDocumentPlan(
+      await this.queryRewrite.classify(trimmed, history),
+    );
     const memHitsP = user
       ? this.longMemory.search(user.userId, sessionId, plan.query)
       : Promise.resolve({ user: [] as string[], session: [] as string[] });
 
     let hits: ChunkHit[] = [];
-    let kbInsufficient = false;
-    let searchQuery = plan.query || trimmed;
     const access = user ? accessFromUser(user) : undefined;
     const kbP = plan.allowRetrieve
       ? retrieveUntilRelevant({
@@ -171,17 +172,7 @@ export class AiChatService {
     const [retrieved, graphHit] = await Promise.all([kbP, graphP]);
     if (retrieved) {
       hits = retrieved.hits;
-      kbInsufficient = !retrieved.eval.ok;
-      searchQuery = retrieved.usedQuery || searchQuery;
     }
-    const hasGraph = Boolean(
-      graphHit?.entities.length || graphHit?.relations.length,
-    );
-
-    const web =
-      plan.allowWeb && (!plan.allowRetrieve || kbInsufficient)
-        ? await this.webSearch.search(searchQuery)
-        : undefined;
     const memHits = await memHitsP;
 
     const snapshot = (answer: string): ChatEvalSnapshot => ({
@@ -197,15 +188,10 @@ export class AiChatService {
       retryQuery: retrieved?.eval.retryQuery,
       retrieveEval: retrieved?.eval,
       graphUsed: Boolean(graphHit),
-      webUsed: Boolean(web),
+      webUsed: false,
       rawHits: (retrieved?.rawHits ?? []).map(toEvalHit),
       gradedHits: hits.map(toEvalHit),
-      webSnippet: web
-        ? web.error ||
-          web.items
-            .map((i) => `${i.title}\n${i.url}\n${i.snippet}`)
-            .join('\n')
-        : '',
+      webSnippet: '',
     });
 
     const finish = (
@@ -231,8 +217,8 @@ export class AiChatService {
       };
     };
 
-    if (plan.intent === 'kb' && kbInsufficient && !hasGraph) {
-      const answer = '知识库里没有相关内容。';
+    if (hits.length === 0) {
+      const answer = '系统没有相关数据';
       const sources: ChatSource[] = [];
       const session =
         persist && user
@@ -268,18 +254,22 @@ export class AiChatService {
       );
     }
 
-    const memoryMsg = this.longMemory.buildSystemMessage(memHits);
-    const graphMsg = graphHit ? formatGraphSystemText(graphHit) : '';
+    const rawMemoryMsg = this.longMemory.buildSystemMessage(memHits);
+    const memoryMsg = rawMemoryMsg
+      ? sanitizePersonaText(rawMemoryMsg)
+      : null;
+    const graphMsg = graphHit
+      ? sanitizePersonaText(formatGraphSystemText(graphHit))
+      : '';
     const parts: string[] = [];
     if (hits.length) parts.push(`知识库资料：\n${this.buildContext(hits)}`);
-    if (web) parts.push(`联网结果：\n${this.buildWebContext(web)}`);
     parts.push(`用户问题：${trimmed}`);
     const userTurn = parts.join('\n\n');
 
-    const answer = await this.invokeLlm([
+    const answer = sanitizePersonaText(await this.invokeLlm([
       {
         role: 'system',
-        content: this.buildSystemPrompt(plan.intent, hits.length > 0, web),
+        content: this.buildSystemPrompt(hits.length > 0),
       },
       ...(memoryMsg ? [{ role: 'system' as const, content: memoryMsg }] : []),
       ...(graphMsg ? [{ role: 'system' as const, content: graphMsg }] : []),
@@ -288,7 +278,7 @@ export class AiChatService {
         content: message.content,
       })),
       { role: 'user', content: userTurn },
-    ]);
+    ]));
     const sources = this.toCitedSources(answer, hits);
     const session =
       persist && user
@@ -413,30 +403,38 @@ export class AiChatService {
 
   /** 从回答中抽出 [n]，只返回实际引用的资料；未标注时回退为全部召回（摘录）。 */
   private toCitedSources(answer: string, hits: ChunkHit[]): ChatSource[] {
+    const sources = this.toUniqueSources(hits);
     const cited = new Set<number>();
     const regex = new RegExp(CITATION_PATTERN, 'g');
     for (const match of answer.matchAll(regex)) {
       const n = Number(match[1]);
-      if (n >= 1 && n <= hits.length) cited.add(n);
+      if (n >= 1 && n <= sources.length) cited.add(n);
     }
 
     const indexes =
       cited.size > 0
         ? [...cited].sort((a, b) => a - b)
-        : hits.map((_, i) => i + 1);
+        : sources.map((source) => source.index);
 
-    return indexes.map((index) => this.toSource(index, hits[index - 1]));
+    return indexes.map((index) => sources[index - 1]);
   }
 
-  private toSource(index: number, hit: ChunkHit): ChatSource {
-    return {
-      index,
-      documentId: hit.documentId,
-      documentTitle: hit.documentTitle,
-      heading: hit.heading,
-      excerpt: this.excerpt(hit.content),
-      score: hit.score,
-    };
+  /** 引用按文档去重：同一文档的多个命中块共用一个编号。 */
+  private toUniqueSources(hits: ChunkHit[]): ChatSource[] {
+    const byDocId = new Map<string, ChatSource>();
+    for (const hit of hits) {
+      if (byDocId.has(hit.documentId)) continue;
+      const index = byDocId.size + 1;
+      byDocId.set(hit.documentId, {
+        index,
+        documentId: hit.documentId,
+        documentTitle: hit.documentTitle,
+        heading: hit.heading,
+        excerpt: this.excerpt(hit.content),
+        score: hit.score,
+      });
+    }
+    return [...byDocId.values()];
   }
 
   private excerpt(content: string): string {
@@ -446,47 +444,49 @@ export class AiChatService {
   }
 
   private buildContext(hits: ChunkHit[]): string {
+    const indexByDocId = new Map<string, number>();
     return hits
-      .map((src, i) => {
+      .map((src) => {
+        let index = indexByDocId.get(src.documentId);
+        if (!index) {
+          index = indexByDocId.size + 1;
+          indexByDocId.set(src.documentId, index);
+        }
         const heading = src.heading ? ` / ${src.heading}` : '';
-        return `[${i + 1}] ${src.documentTitle}${heading}\n${src.content}`;
+        return `[${index}] ${src.documentTitle}${heading}\n${src.content}`;
       })
       .join('\n\n');
   }
 
-  private buildWebContext(web: WebSearchResult): string {
-    if (web.error) return web.error;
-    if (!web.items.length) return '无结果。';
-    return web.items
-      .map((hit, i) => `${i + 1}. ${hit.title}\n${hit.url}\n${hit.snippet}`)
-      .join('\n\n');
-  }
-
-  private buildSystemPrompt(
-    intent: ChatIntent,
-    hasKb: boolean,
-    web?: WebSearchResult,
-  ): string {
+  private buildSystemPrompt(hasKb: boolean): string {
     let prompt =
-      '你是企业知识库助手。结合对话历史和记忆里的用户背景回答。' +
-      '制度/流程以本轮知识库资料为准，不要用记忆替代文档。';
+      '你是 LifeSteward（人生管家），是用户的个人生活管家。' +
+      '用户的所有问题都必须基于本轮文档库检索到的资料回答；' +
+      '只能使用资料库内容，不要用常识、记忆或联网内容补充或替代资料，也不要编造用户资料。' +
+      '语气温和、务实；涉及高风险健康/医疗/投资/法律问题时提醒咨询专业人士。' +
+      '你的身份始终是「人生管家」，不要自称其他助手名称，回答中不要出现旧的产品或资料库称呼。';
     if (hasKb) {
       prompt +=
         '凡是依据某条资料作出的陈述，必须在句末标注对应编号，如 [1]、[2]。' +
         '编号必须与资料列表一致，不要标注未使用的编号，不要编造文档标题或链接。';
-    } else if (intent === 'kb' || intent === 'kb_then_web') {
-      prompt += '知识库没有切题资料，不要编造内部制度。';
+    } else {
+      prompt += '资料库里没有相关数据时，只回复：系统没有相关数据。';
     }
-    if (web?.items.length) {
-      prompt +=
-        '联网结果只作公开信息补充，用标题+链接说明，不要写成公司内部规定。';
-    }
-    if (intent === 'chitchat' || intent === 'profile') {
-      prompt += '可回应寒暄或个人偏好，不要编造制度。';
-    }
-    prompt += '若资料不足以回答，明确说不知道。回答简洁，必要时列出条目。';
+    prompt += '回答简洁，必要时列出条目。';
     return prompt;
   }
+}
+
+function toDocumentPlan(plan: ChatRoutePlan): ChatRoutePlan {
+  return {
+    intent: 'kb',
+    label: '知识库',
+    query: plan.query,
+    graphQueries: plan.graphQueries,
+    allowRetrieve: true,
+    allowGraph: true,
+    allowWeb: false,
+  };
 }
 
 function toEvalHit(hit: ChunkHit): ChatEvalHit {

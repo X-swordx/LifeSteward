@@ -15,7 +15,6 @@ import type {
 } from './chat-query-rewrite.service.js';
 import type { WorkingMessage } from './chat-memory.util.js';
 import type { HybridRetrievalService } from './hybrid-retrieval.service.js';
-import type { WebSearchService } from './web-search.service.js';
 import { accessFromUser } from '../document/document-access.js';
 import type { AuthUser } from '../auth/auth-user.interface.js';
 import type {
@@ -107,7 +106,6 @@ function createService(
     shortMemory as unknown as ChatShortMemoryService,
     longMemory as unknown as ChatLongMemoryService,
     queryRewrite as unknown as ChatQueryRewriteService,
-    webSearch as unknown as WebSearchService,
     graph as unknown as GraphBuildService,
   );
   return {
@@ -174,7 +172,7 @@ describe('AiChatService', () => {
 
     await expect(service.chat('年假')).resolves.toEqual({
       sessionId: null,
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       sources: [],
     });
     expect(webSearch.search).not.toHaveBeenCalled();
@@ -212,7 +210,7 @@ describe('AiChatService', () => {
     };
     expect(body.model).toBe('qwen-test');
     expect(body.messages[0].role).toBe('system');
-    expect(body.messages[0].content).toContain('知识库资料为准');
+    expect(body.messages[0].content).toContain('只能使用资料库内容');
     expect(body.messages[0].content).toContain('标注对应编号');
     expect(body.messages[1].content).toContain('知识库资料：');
     expect(body.messages[1].content).toContain('[1] 文档-a');
@@ -223,6 +221,33 @@ describe('AiChatService', () => {
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0].index).toBe(2);
     expect(result.sources[0].documentId).toBe('doc-b');
+  });
+
+  it('同一文档多个命中块共用一个编号，sources 按文档去重', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(llmResponse('可练动作一、二 [1]，另见 [2]。'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { service } = createService({ OPENAI_API_KEY: 'key' }, [
+      { ...hit('a1', '动作一'), documentId: 'doc-a', documentTitle: '文档-a' },
+      { ...hit('a2', '动作二'), documentId: 'doc-a', documentTitle: '文档-a' },
+      { ...hit('b1', '其他内容'), documentId: 'doc-b', documentTitle: '文档-b' },
+    ]);
+
+    const result = await service.chat('减肥动作推荐');
+
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as { messages: Array<{ role: string; content: string }> };
+    expect(body.messages[1].content).toContain('[1] 文档-a\n动作一');
+    expect(body.messages[1].content).toContain('[1] 文档-a\n动作二');
+    expect(body.messages[1].content).toContain('[2] 文档-b\n其他内容');
+    expect(result.sources).toHaveLength(2);
+    expect(result.sources.map((source) => source.index)).toEqual([1, 2]);
+    expect(result.sources.map((source) => source.documentId)).toEqual([
+      'doc-a',
+      'doc-b',
+    ]);
   });
 
   it('引用 [2][1][2] 去重升序，越界 [9] 被忽略', async () => {
@@ -322,14 +347,14 @@ describe('AiChatService', () => {
 
     expect(result).toEqual({
       sessionId: 'session-new',
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       sources: [],
     });
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       'session-old',
       '年假',
-      '知识库里没有相关内容。',
+      '系统没有相关数据',
       [],
     );
     expect(shortMemory.appendTurn).toHaveBeenCalledWith(
@@ -337,13 +362,13 @@ describe('AiChatService', () => {
       'session-new',
       [],
       '年假',
-      '知识库里没有相关内容。',
+      '系统没有相关数据',
     );
     expect(longMemory.rememberTurn).toHaveBeenCalledWith(
       'u-1',
       'session-new',
       '年假',
-      '知识库里没有相关内容。',
+      '系统没有相关数据',
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -353,7 +378,7 @@ describe('AiChatService', () => {
 
     await expect(service.chat('年假')).resolves.toEqual({
       sessionId: null,
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       sources: [],
     });
     expect(sessions.appendTurn).not.toHaveBeenCalled();
@@ -587,7 +612,7 @@ describe('AiChatService', () => {
     expect(shortMemory.appendTurn).not.toHaveBeenCalled();
   });
 
-  it('chitchat：跳过检索与联网，纯用户问题调 LLM 并正常落记忆', async () => {
+  it('chitchat 意图也统一走文档库检索，不联网并正常落记忆', async () => {
     const history: WorkingMessage[] = [
       { role: 'user', content: '之前的问题' },
       { role: 'assistant', content: '之前的回答' },
@@ -610,7 +635,7 @@ describe('AiChatService', () => {
 
     const result = await service.chat('好的谢谢', 5, user(), 'session-old');
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalled();
     expect(webSearch.search).not.toHaveBeenCalled();
     expect(longMemory.search).toHaveBeenCalledWith(
       'u-1',
@@ -620,10 +645,10 @@ describe('AiChatService', () => {
     const body = JSON.parse(
       (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
     ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages[0].content).toContain('可回应寒暄或个人偏好');
-    expect(body.messages.at(-1)?.content).toBe('用户问题：好的谢谢');
+    expect(body.messages[0].content).toContain('只能使用资料库内容');
+    expect(body.messages.at(-1)?.content).toContain('知识库资料：');
+    expect(body.messages.at(-1)?.content).toContain('用户问题：好的谢谢');
     expect(result.answer).toBe('不客气');
-    expect(result.sources).toEqual([]);
     expect(shortMemory.appendTurn).toHaveBeenCalledWith(
       'u-1',
       'session-old',
@@ -633,7 +658,7 @@ describe('AiChatService', () => {
     );
   });
 
-  it('profile：不检索不联网，system 提示可回应偏好', async () => {
+  it('profile 意图也统一走文档库检索，不联网', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(llmResponse('好的，以后简短回答。')),
@@ -653,12 +678,12 @@ describe('AiChatService', () => {
 
     const result = await service.chat('以后回答短一点');
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalled();
     expect(webSearch.search).not.toHaveBeenCalled();
     expect(result.answer).toBe('好的，以后简短回答。');
   });
 
-  it('web 意图：不检索，联网结果进入 userTurn 且 sources 为空', async () => {
+  it('web 意图也统一从文档库检索，不调用联网', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(llmResponse('今日汇率为 7.1（示例网）'));
@@ -675,30 +700,18 @@ describe('AiChatService', () => {
       allowGraph: false,
       allowWeb: true,
     });
-    webSearch.search.mockResolvedValue({
-      query: '今日人民币兑美元汇率',
-      items: [
-        {
-          title: '汇率行情',
-          url: 'https://example.com/rate',
-          snippet: '中间价 7.1',
-        },
-      ],
-    });
 
     const result = await service.chat('今日汇率多少');
 
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
-    expect(webSearch.search).toHaveBeenCalledWith('今日人民币兑美元汇率');
+    expect(retrieval.retrieve).toHaveBeenCalled();
+    expect(webSearch.search).not.toHaveBeenCalled();
     const body = JSON.parse(
       (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
     ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages[0].content).toContain('联网结果只作公开信息补充');
-    expect(body.messages[0].content).not.toContain('标注对应编号');
-    expect(body.messages.at(-1)?.content).toBe(
-      '联网结果：\n1. 汇率行情\nhttps://example.com/rate\n中间价 7.1\n\n用户问题：今日汇率多少',
-    );
-    expect(result.sources).toEqual([]);
+    expect(body.messages[0].content).toContain('只能使用资料库内容');
+    expect(body.messages.at(-1)?.content).toContain('知识库资料：');
+    expect(body.messages.at(-1)?.content).not.toContain('联网结果');
+    expect(result.answer).toBe('今日汇率为 7.1（示例网）');
   });
 
   it('kb 首轮不切题 → 改写再查切题：最终用第二次命中', async () => {
@@ -787,14 +800,14 @@ describe('AiChatService', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result).toEqual({
       sessionId: 'session-new',
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       sources: [],
     });
     expect(sessions.appendTurn).toHaveBeenCalledWith(
       'u-1',
       'session-old',
       '加班餐补怎么报',
-      '知识库里没有相关内容。',
+      '系统没有相关数据',
       [],
     );
     expect(shortMemory.appendTurn).toHaveBeenCalled();
@@ -802,22 +815,15 @@ describe('AiChatService', () => {
       'u-1',
       'session-new',
       '加班餐补怎么报',
-      '知识库里没有相关内容。',
+      '系统没有相关数据',
     );
   });
 
-  it('kb_then_web：库不足时联网，结果进入 userTurn 且不用固定话术', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(llmResponse('公开信息显示 7.1 [示例]'));
+  it('kb_then_web：库不足时也不联网，返回系统没有相关数据', async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    const {
-      service,
-      retrieval,
-      queryRewrite,
-      webSearch,
-      sessions,
-    } = createService({ OPENAI_API_KEY: 'key' }, []);
+    const { service, retrieval, queryRewrite, webSearch, sessions } =
+      createService({ OPENAI_API_KEY: 'key' }, []);
     queryRewrite.classify.mockResolvedValue({
       intent: 'kb_then_web',
       label: '知识库，不足则联网',
@@ -827,26 +833,13 @@ describe('AiChatService', () => {
       allowGraph: true,
       allowWeb: true,
     });
-    webSearch.search.mockResolvedValue({
-      query: '今日汇率制度',
-      items: [
-        { title: '公开行情', url: 'https://example.com/a', snippet: '7.1' },
-      ],
-    });
 
     const result = await service.chat('今日汇率制度', 5, user(), 'session-old');
 
     expect(retrieval.retrieve).toHaveBeenCalledTimes(1);
-    expect(webSearch.search).toHaveBeenCalledWith('今日汇率制度');
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages[0].content).toContain('知识库没有切题资料，不要编造内部制度');
-    expect(body.messages[0].content).toContain('联网结果只作公开信息补充');
-    expect(body.messages.at(-1)?.content).toBe(
-      '联网结果：\n1. 公开行情\nhttps://example.com/a\n7.1\n\n用户问题：今日汇率制度',
-    );
-    expect(result.answer).toBe('公开信息显示 7.1 [示例]');
+    expect(webSearch.search).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.answer).toBe('系统没有相关数据');
     expect(result.sources).toEqual([]);
     expect(sessions.appendTurn).toHaveBeenCalled();
   });
@@ -872,12 +865,13 @@ describe('AiChatService', () => {
     expect(webSearch.search).not.toHaveBeenCalled();
   });
 
-  it('联网无结果或报错时仍调 LLM，userTurn 带对应文案', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(llmResponse('不知道'));
+  it('分类为 web 但无文档命中时不调用联网，返回固定回答', async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    const { service, queryRewrite, webSearch } = createService({
-      OPENAI_API_KEY: 'key',
-    });
+    const { service, queryRewrite, webSearch } = createService(
+      { OPENAI_API_KEY: 'key' },
+      [],
+    );
     queryRewrite.classify.mockResolvedValue({
       intent: 'web',
       label: '联网搜索',
@@ -887,20 +881,12 @@ describe('AiChatService', () => {
       allowGraph: false,
       allowWeb: true,
     });
-    webSearch.search.mockResolvedValue({
-      query: '今日天气',
-      items: [],
-      error: '未配置 BOCHA_API_KEY，无法联网搜索',
-    });
 
-    await service.chat('今日天气');
+    const result = await service.chat('今日天气');
 
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages.at(-1)?.content).toBe(
-      '联网结果：\n未配置 BOCHA_API_KEY，无法联网搜索\n\n用户问题：今日天气',
-    );
+    expect(webSearch.search).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.answer).toBe('系统没有相关数据');
   });
 
   it('web 意图且没 Key：抛 503 且不落库', async () => {
@@ -919,8 +905,8 @@ describe('AiChatService', () => {
     await expect(service.chat('今日汇率')).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
-    expect(retrieval.retrieve).not.toHaveBeenCalled();
-    expect(webSearch.search).toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalled();
+    expect(webSearch.search).not.toHaveBeenCalled();
     expect(sessions.appendTurn).not.toHaveBeenCalled();
   });
 
@@ -1062,10 +1048,8 @@ describe('AiChatService', () => {
     ]);
   });
 
-  it('kb 图谱：知识库内容不足但图谱有实体时不用固定话术，图谱 system 交给模型', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(llmResponse('图谱显示发票与报销相关。'));
+  it('kb 图谱：文档没有命中时即使图谱有实体也返回系统没有相关数据', async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const { service, queryRewrite, graph } = createService(
       { OPENAI_API_KEY: 'key' },
@@ -1091,14 +1075,9 @@ describe('AiChatService', () => {
 
     const result = await service.chat('发票如何报销', 5, user());
 
-    expect(result.answer).toBe('图谱显示发票与报销相关。');
-    expect(result.answer).not.toBe('知识库里没有相关内容。');
+    expect(result.answer).toBe('系统没有相关数据');
     expect(result.sources).toEqual([]);
-    const body = JSON.parse(
-      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
-    ) as { messages: Array<{ role: string; content: string }> };
-    expect(body.messages.map((m) => m.role)).toEqual(['system', 'system', 'user']);
-    expect(body.messages[1].content).toContain('实体：发票');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('kb 图谱：图谱无实体无关系时仍返回固定话术', async () => {
@@ -1127,7 +1106,7 @@ describe('AiChatService', () => {
     const result = await service.chat('发票如何报销', 5, user(), 'session-old');
 
     expect(graph.retrieveForChat).toHaveBeenCalledTimes(1);
-    expect(result.answer).toBe('知识库里没有相关内容。');
+    expect(result.answer).toBe('系统没有相关数据');
     expect(fetchMock).not.toHaveBeenCalled();
     expect(sessions.appendTurn).toHaveBeenCalled();
   });
@@ -1152,7 +1131,7 @@ describe('AiChatService', () => {
     expect(graph.retrieveForChat).not.toHaveBeenCalled();
   });
 
-  it('kb 图谱：有实体但无 Key 时抛 503 而不是固定话术', async () => {
+  it('kb 图谱：文档没有命中且无 Key 时直接返回系统没有相关数据', async () => {
     const { service, queryRewrite, graph, sessions } = createService({}, []);
     queryRewrite.classify.mockResolvedValue({
       intent: 'kb',
@@ -1172,10 +1151,10 @@ describe('AiChatService', () => {
       documents: [],
     });
 
-    await expect(service.chat('发票如何报销', 5, user())).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
-    expect(sessions.appendTurn).not.toHaveBeenCalled();
+    const result = await service.chat('发票如何报销', 5, user());
+
+    expect(result.answer).toBe('系统没有相关数据');
+    expect(sessions.appendTurn).toHaveBeenCalled();
   });
 
   it('kb 图谱：知识库检索与图谱检索并行发起', async () => {
@@ -1214,9 +1193,9 @@ describe('AiChatService', () => {
     await expect(pending).resolves.toMatchObject({ answer: '答案 [1]' });
   });
 
-  it('非 kb 意图 allowGraph=false 时不查图谱', async () => {
+  it('非 kb 意图也统一开启图谱检索', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('不客气')));
-    const { service, queryRewrite, graph } = createService({
+    const { service, queryRewrite, graph, retrieval } = createService({
       OPENAI_API_KEY: 'key',
     });
     queryRewrite.classify.mockResolvedValue({
@@ -1231,7 +1210,8 @@ describe('AiChatService', () => {
 
     await service.chat('谢谢', 5, user());
 
-    expect(graph.retrieveForChat).not.toHaveBeenCalled();
+    expect(retrieval.retrieve).toHaveBeenCalled();
+    expect(graph.retrieveForChat).toHaveBeenCalled();
   });
 
   it('默认返回不含 eval；includeEval 返回完整知识库快照', async () => {
@@ -1301,12 +1281,12 @@ describe('AiChatService', () => {
     expect(sessions.appendTurn).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       sessionId: 's-1',
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       sources: [],
     });
     expect(result.eval).toMatchObject({
       question: '年会',
-      answer: '知识库里没有相关内容。',
+      answer: '系统没有相关数据',
       intent: 'kb',
       retrieveCount: 1,
       rawHits: [],
@@ -1352,7 +1332,7 @@ describe('AiChatService', () => {
     ]);
   });
 
-  it('web 意图快照：webUsed=true 且拼接 webSnippet', async () => {
+  it('web 意图快照也按文档库检索记录，webUsed=false', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(llmResponse('汇率 7.1')));
     const { service, queryRewrite, webSearch } = createService({
       OPENAI_API_KEY: 'key',
@@ -1366,24 +1346,21 @@ describe('AiChatService', () => {
       allowGraph: false,
       allowWeb: true,
     });
-    webSearch.search.mockResolvedValue({
-      query: '今天汇率',
-      items: [
-        { title: '汇率行情', url: 'https://example.com/rate', snippet: '7.1' },
-      ],
-    });
 
     const result = await service.chat('今天汇率', 5, user(), undefined, {
       persist: false,
       includeEval: true,
     });
 
+    expect(webSearch.search).not.toHaveBeenCalled();
     expect(result.eval).toMatchObject({
-      allowRetrieve: false,
-      allowWeb: true,
-      webUsed: true,
-      retrieveCount: 0,
-      webSnippet: '汇率行情\nhttps://example.com/rate\n7.1',
+      intent: 'kb',
+      allowRetrieve: true,
+      allowGraph: true,
+      allowWeb: false,
+      webUsed: false,
+      retrieveCount: 1,
+      webSnippet: '',
     });
   });
 
@@ -1402,5 +1379,18 @@ describe('AiChatService', () => {
 
     expect(context).toBe(`[1] 文档-x / 长章节\n${longContent}`);
     expect(context).not.toContain('...');
+  });
+  it('模型回答中的旧称呼会归一为人生管家', async () => {
+    const oldAssistant =
+      '\u4f01\u4e1a\u77e5\u8bc6\u5e93\u52a9\u624b';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(llmResponse(`我是${oldAssistant}。`)),
+    );
+    const { service } = createService({ OPENAI_API_KEY: 'key' });
+
+    const result = await service.chat('你是谁');
+
+    expect(result.answer).toBe('我是人生管家。');
   });
 });
